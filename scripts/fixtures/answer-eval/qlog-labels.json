@@ -1254,9 +1254,10 @@
     "outcome": "answer",
     "source": "shr",
     "source_any": [
-     "shr"
+     "shr",
+     "rtci"
     ],
-    "answer": "the figures asked for, from 1985 on",
+    "answer": "the figures asked for, from 1985 on: Homicide Reports before 2017, Current Trends from 2017 on, with a note where the source changes",
     "meaning": null,
     "values": {
      "status": "pending"
@@ -1266,8 +1267,8 @@
     "status": "reviewed",
     "rule": "R14>2nd",
     "drafted_by": "codex-second-1",
-    "reviewed_by": "owner-cards-2026-11-26",
-    "notes": "Summer-only figures require monthly data rather than annual Historical totals. | Owner card 2026-11-26: open-ended history for one city: Homicide Reports from 1985"
+    "reviewed_by": "owner-cards-2026-11-26 + owner-rulings-2026-11-28",
+    "notes": "Summer-only figures require monthly data rather than annual Historical totals. | Owner card 2026-11-26: open-ended history for one city: Homicide Reports from 1985 | Owner ruling 2026-11-28 (murders by month: Homicide Reports before 2017, Current Trends from 2017 on, only for agencies in Current Trends)"
    }
   },
   {
@@ -4865,8 +4866,12 @@
    "previous": null,
    "expected": {
     "outcome": "answer",
-    "source": "rtci",
-    "answer": "the figures asked for",
+    "source": "historical",
+    "source_any": [
+     "historical",
+     "rtci"
+    ],
+    "answer": "Kansas murders per year since 2020 (yearly statewide totals); say monthly statewide totals are not available, and offer the Current Trends sample months, saying how many agencies and what share of the population they cover",
     "meaning": null,
     "values": {
      "status": "pending"
@@ -4876,8 +4881,8 @@
     "status": "draft",
     "rule": "R14>2nd",
     "drafted_by": "codex-second-1",
-    "reviewed_by": null,
-    "notes": "Comparing months requires monthly data."
+    "reviewed_by": " + owner-rulings-2026-11-28",
+    "notes": "Comparing months requires monthly data. | Owner ruling 2026-11-28 (no monthly statewide totals: yearly statewide figure + note + offer of Current Trends sample months)"
    }
   },
   {
@@ -10101,7 +10106,11 @@
    "expected": {
     "outcome": "answer",
     "source": "shr",
-    "answer": "the figures asked for",
+    "source_any": [
+     "shr",
+     "rtci"
+    ],
+    "answer": "the figures asked for: Homicide Reports before 2017, Current Trends from 2017 on, with a note where the source changes",
     "meaning": null,
     "values": {
      "status": "pending"
@@ -10111,8 +10120,8 @@
     "status": "draft",
     "rule": "R14>2nd",
     "drafted_by": "codex-second-1",
-    "reviewed_by": null,
-    "notes": "Monthly counts require monthly data with unavailable years named. Jeff 2026-11-14: monthly murder outside Current Trends coverage is answered from Homicide Reports."
+    "reviewed_by": " + owner-rulings-2026-11-28",
+    "notes": "Monthly counts require monthly data with unavailable years named. Jeff 2026-11-14: monthly murder outside Current Trends coverage is answered from Homicide Reports. | Owner ruling 2026-11-28 (murders by month: Homicide Reports before 2017, Current Trends from 2017 on, only for agencies in Current Trends)"
    }
   },
   {
@@ -16904,9 +16913,10 @@
     "outcome": "answer",
     "source": "rtci",
     "source_any": [
-     "rtci"
+     "rtci",
+     "historical"
     ],
-    "answer": "the monthly figures for the last 5 full years, 2021 to 2025; say 2026 is not complete yet",
+    "answer": "Everett monthly figures from Current Trends for the last 5 full years, 2021 to 2025 (say 2026 is not complete yet); for Washington, the yearly statewide rate; say monthly statewide totals are not available, and offer the Current Trends sample months, saying how many agencies and what share of the population they cover",
     "meaning": null,
     "values": {
      "status": "pending"
@@ -16916,8 +16926,8 @@
     "status": "reviewed",
     "rule": "R14",
     "drafted_by": "rules-v1",
-    "reviewed_by": "codex-second-1",
-    "notes": "a Part I figure by month (Current Trends, or NIBRS where it lacks the place) One source per plain city count or rate (Jeff 2026-11-25): monthly or recent figure, Current Trends only. Last N years, monthly or rolling: keep the monthly source, full years ending December 2025. (Jeff 2026-11-25 label choices page, general rule)"
+    "reviewed_by": "codex-second-1 + owner-rulings-2026-11-28",
+    "notes": "a Part I figure by month (Current Trends, or NIBRS where it lacks the place) One source per plain city count or rate (Jeff 2026-11-25): monthly or recent figure, Current Trends only. Last N years, monthly or rolling: keep the monthly source, full years ending December 2025. (Jeff 2026-11-25 label choices page, general rule) | Owner ruling 2026-11-28 (no monthly statewide totals: yearly statewide figure + note + offer of Current Trends sample months)"
    }
   },
   {
@@ -17348,11 +17358,12 @@
    "previous": null,
    "expected": {
     "outcome": "answer",
-    "source": "rtci",
+    "source": "historical",
     "source_any": [
+     "historical",
      "rtci"
     ],
-    "answer": "the figures asked for",
+    "answer": "Kentucky murders per year (yearly statewide totals); say rolling 12-month statewide totals are not available, and offer the Current Trends sample months, saying how many agencies and what share of the population they cover",
     "meaning": null,
     "values": {
      "status": "pending"
@@ -17362,8 +17373,8 @@
     "status": "reviewed",
     "rule": "R14",
     "drafted_by": "rules-v1",
-    "reviewed_by": "codex-second-1",
-    "notes": "a Part I figure by month (Current Trends, or NIBRS where it lacks the place) One source per plain city count or rate (Jeff 2026-11-25): monthly or recent figure, Current Trends only."
+    "reviewed_by": "codex-second-1 + owner-rulings-2026-11-28",
+    "notes": "a Part I figure by month (Current Trends, or NIBRS where it lacks the place) One source per plain city count or rate (Jeff 2026-11-25): monthly or recent figure, Current Trends only. | Owner ruling 2026-11-28 (no monthly statewide totals: yearly statewide figure + note + offer of Current Trends sample months)"
    }
   },
   {
@@ -29971,9 +29982,10 @@
     "outcome": "answer",
     "source": "shr",
     "source_any": [
-     "shr"
+     "shr",
+     "rtci"
     ],
-    "answer": "the figures asked for",
+    "answer": "the figures asked for: Homicide Reports before 2017, Current Trends from 2017 on, with a note where the source changes",
     "meaning": null,
     "values": {
      "status": "pending"
@@ -29983,8 +29995,8 @@
     "status": "reviewed",
     "rule": "R14",
     "drafted_by": "rules-v1",
-    "reviewed_by": "jeff-2026-11-17",
-    "notes": "The same months of each year going back to 1935: the table Year | figure from Homicide Reports, starting in 1985 with the source's own sentence (Jeff 2026-11-17, through the coordinator; P126, P130)."
+    "reviewed_by": "jeff-2026-11-17 + owner-rulings-2026-11-28",
+    "notes": "The same months of each year going back to 1935: the table Year | figure from Homicide Reports, starting in 1985 with the source's own sentence (Jeff 2026-11-17, through the coordinator; P126, P130). | Owner ruling 2026-11-28 (murders by month: Homicide Reports before 2017, Current Trends from 2017 on, only for agencies in Current Trends)"
    }
   },
   {
@@ -32226,7 +32238,11 @@
    "expected": {
     "outcome": "answer",
     "source": "shr",
-    "answer": "the figures asked for",
+    "source_any": [
+     "shr",
+     "rtci"
+    ],
+    "answer": "the figures asked for: Homicide Reports before 2017, Current Trends from 2017 on, with a note where the source changes",
     "meaning": null,
     "values": {
      "status": "pending"
@@ -32236,8 +32252,8 @@
     "status": "draft",
     "rule": "R14>2nd",
     "drafted_by": "codex-second-1",
-    "reviewed_by": null,
-    "notes": "Monthly murder counts require monthly data. Jeff 2026-11-14: monthly murder outside Current Trends coverage is answered from Homicide Reports."
+    "reviewed_by": " + owner-rulings-2026-11-28",
+    "notes": "Monthly murder counts require monthly data. Jeff 2026-11-14: monthly murder outside Current Trends coverage is answered from Homicide Reports. | Owner ruling 2026-11-28 (murders by month: Homicide Reports before 2017, Current Trends from 2017 on, only for agencies in Current Trends)"
    }
   },
   {
@@ -33567,23 +33583,19 @@
    "question": "how do clearance rates in berkeley compare regionally, statewide, and nationally?",
    "previous": null,
    "expected": {
-    "outcome": "answer",
-    "source": "historical",
-    "source_any": [
-     "historical"
-    ],
-    "answer": "Berkeley and national clearance rates; says state and regional clearance rates are not available.",
-    "meaning": null,
-    "values": {
-     "status": "pending"
-    }
+    "outcome": "clarify",
+    "source": null,
+    "about": "which crime",
+    "about_any": [
+     "which crime"
+    ]
    },
    "label": {
     "status": "reviewed",
     "rule": "R09>2nd",
     "drafted_by": "codex-second-1",
-    "reviewed_by": "owner-cards-2026-11-26",
-    "notes": "P18 prohibits the requested statewide comparison. A7: answerable, not a decline (Jeff 2026-11-25 label review) | Owner card 2026-11-26: answer what exists, say state and regional are not available"
+    "reviewed_by": "owner-cards-2026-11-26 + owner-rulings-2026-11-28",
+    "notes": "P18 prohibits the requested statewide comparison. A7: answerable, not a decline (Jeff 2026-11-25 label review) | Owner card 2026-11-26: answer what exists, say state and regional are not available | Owner ruling 2026-11-28 (a clearance rate needs a crime: clarify which crime)"
    }
   },
   {
@@ -71358,9 +71370,10 @@
     "outcome": "answer",
     "source": "shr",
     "source_any": [
-     "shr"
+     "shr",
+     "rtci"
     ],
-    "answer": "the figures asked for",
+    "answer": "the figures asked for: Homicide Reports before 2017, Current Trends from 2017 on, with a note where the source changes",
     "meaning": null,
     "values": {
      "status": "pending"
@@ -71370,8 +71383,8 @@
     "status": "reviewed",
     "rule": "R14",
     "drafted_by": "rules-v1",
-    "reviewed_by": "jeff-2026-11-17",
-    "notes": "The same months of each year from 2000 to 2022: the table Year | figure from Homicide Reports (Jeff 2026-11-17, through the coordinator; P126)."
+    "reviewed_by": "jeff-2026-11-17 + owner-rulings-2026-11-28",
+    "notes": "The same months of each year from 2000 to 2022: the table Year | figure from Homicide Reports (Jeff 2026-11-17, through the coordinator; P126). | Owner ruling 2026-11-28 (murders by month: Homicide Reports before 2017, Current Trends from 2017 on, only for agencies in Current Trends)"
    }
   },
   {
@@ -71959,8 +71972,12 @@
    "previous": null,
    "expected": {
     "outcome": "answer",
-    "source": "rtci",
-    "answer": "the figures asked for",
+    "source": "shr",
+    "source_any": [
+     "shr",
+     "rtci"
+    ],
+    "answer": "the figures asked for, from 1985 on: Homicide Reports before 2017, Current Trends from 2017 on, with a note where the source changes",
     "meaning": null,
     "values": {
      "status": "pending"
@@ -71970,8 +71987,8 @@
     "status": "draft",
     "rule": "R14>2nd",
     "drafted_by": "codex-second-1",
-    "reviewed_by": null,
-    "notes": "Summer-only totals require monthly data."
+    "reviewed_by": " + owner-rulings-2026-11-28",
+    "notes": "Summer-only totals require monthly data. | Owner ruling 2026-11-28 (murders by month: Homicide Reports before 2017, Current Trends from 2017 on, only for agencies in Current Trends)"
    }
   },
   {
@@ -78552,7 +78569,11 @@
    "expected": {
     "outcome": "answer",
     "source": "shr",
-    "answer": "the figures asked for",
+    "source_any": [
+     "shr",
+     "rtci"
+    ],
+    "answer": "the figures asked for: Homicide Reports before 2017, Current Trends from 2017 on, with a note where the source changes",
     "meaning": null,
     "values": {
      "status": "pending"
@@ -78562,8 +78583,8 @@
     "status": "reviewed",
     "rule": "R14>2nd",
     "drafted_by": "codex-second-1",
-    "reviewed_by": "codex-second-1",
-    "notes": "Monthly murder counts before Current Trends are Homicide Reports (Jeff 2026-11-14)."
+    "reviewed_by": "codex-second-1 + owner-rulings-2026-11-28",
+    "notes": "Monthly murder counts before Current Trends are Homicide Reports (Jeff 2026-11-14). | Owner ruling 2026-11-28 (murders by month: Homicide Reports before 2017, Current Trends from 2017 on, only for agencies in Current Trends)"
    }
   },
   {
@@ -82032,9 +82053,10 @@
     "outcome": "answer",
     "source": "shr",
     "source_any": [
-     "shr"
+     "shr",
+     "rtci"
     ],
-    "answer": "the figures asked for, from 1985 on",
+    "answer": "the figures asked for, from 1985 on: Homicide Reports before 2017, Current Trends from 2017 on, with a note where the source changes",
     "meaning": null,
     "values": {
      "status": "pending"
@@ -82044,8 +82066,8 @@
     "status": "reviewed",
     "rule": "R14",
     "drafted_by": "rules-v1",
-    "reviewed_by": "owner-cards-2026-11-26",
-    "notes": "a Part I figure by month (Current Trends, or NIBRS where it lacks the place) One source per plain city count or rate (Jeff 2026-11-25): monthly or recent figure, Current Trends only. | Owner card 2026-11-26: open-ended history for one city: Homicide Reports from 1985"
+    "reviewed_by": "owner-cards-2026-11-26 + owner-rulings-2026-11-28",
+    "notes": "a Part I figure by month (Current Trends, or NIBRS where it lacks the place) One source per plain city count or rate (Jeff 2026-11-25): monthly or recent figure, Current Trends only. | Owner card 2026-11-26: open-ended history for one city: Homicide Reports from 1985 | Owner ruling 2026-11-28 (murders by month: Homicide Reports before 2017, Current Trends from 2017 on, only for agencies in Current Trends)"
    }
   },
   {
@@ -82845,8 +82867,12 @@
    "previous": null,
    "expected": {
     "outcome": "answer",
-    "source": "rtci",
-    "answer": "the figures asked for",
+    "source": "historical",
+    "source_any": [
+     "historical",
+     "rtci"
+    ],
+    "answer": "California murder rate per year (yearly statewide rates); say rolling 12-month statewide rates are not available, and offer the Current Trends sample months, saying how many agencies and what share of the population they cover",
     "meaning": null,
     "values": {
      "status": "pending"
@@ -82856,8 +82882,8 @@
     "status": "draft",
     "rule": "R13>2nd",
     "drafted_by": "codex-second-1",
-    "reviewed_by": null,
-    "notes": "D5 permits a rolling series across all periods."
+    "reviewed_by": " + owner-rulings-2026-11-28",
+    "notes": "D5 permits a rolling series across all periods. | Owner ruling 2026-11-28 (no monthly statewide totals: yearly statewide figure + note + offer of Current Trends sample months)"
    }
   },
   {
@@ -95202,22 +95228,19 @@
    "question": "Atlanta clearance rate",
    "previous": "Washington DC clearance rate",
    "expected": {
-    "outcome": "answer",
-    "source": "historical",
-    "source_any": [
-     "historical"
-    ],
-    "answer": "Atlanta clearance rates per year, every year available",
-    "values": {
-     "status": "pending"
-    }
+    "outcome": "clarify",
+    "source": null,
+    "about": "which crime",
+    "about_any": [
+     "which crime"
+    ]
    },
    "label": {
     "status": "reviewed",
     "rule": "F4",
     "drafted_by": "rules-v1",
-    "reviewed_by": "family-sweep-2026-11-25",
-    "notes": "D4 (Jeff 2026-11-04): left out Family sweep (2026-11-25): follow-up after the old app's question relabeled (Jeff 2026-11-25 D4 card); normal standalone follow-up; P57 clearance rates from Crime Index yearly; was reviewed."
+    "reviewed_by": "family-sweep-2026-11-25 + owner-rulings-2026-11-28",
+    "notes": "D4 (Jeff 2026-11-04): left out Family sweep (2026-11-25): follow-up after the old app's question relabeled (Jeff 2026-11-25 D4 card); normal standalone follow-up; P57 clearance rates from Crime Index yearly; was reviewed. | Owner ruling 2026-11-28 (a clearance rate needs a crime: clarify which crime)"
    }
   },
   {
