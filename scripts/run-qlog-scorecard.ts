@@ -61,6 +61,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { shadowAnswer, shadowFollowUp, type ShadowDeps } from "../lib/nibrs-shadow/answer";
 import { startReaderClock, noteDatabaseTime } from "../lib/reader-deadline";
+import { startStages, endStages, noteQuery, noteCacheHit } from "../lib/stage-timing";
 import { loadPlaceIndex } from "../lib/nibrs-shadow/places";
 import { duckdbExecutor, SERVER as DUCKDB_SERVER } from "../lib/nibrs-shadow/duckdb";
 import { historicalBuildAt } from "../lib/nibrs-shadow/historical";
@@ -131,12 +132,12 @@ const TIMEOUT = /no answer within/;
 const live = (sql: string) => {
   if (nextMs !== null) { replace(nextMs); nextMs = null; }
   // The database's time is not the reader's: the shard watchdog's reader limit and the reader's own clock both leave it out.
-  const began = Date.now();
+  const began = Date.now(), beganHr = performance.now();
   markPhase("database");
   try { return exec(sql); } catch (e) {
     if (/no answer within|process exited/.test(String(e))) nextMs = LIMIT_MS;
     throw e;
-  } finally { noteDatabaseTime(Date.now() - began); markPhase("reader"); }
+  } finally { noteDatabaseTime(Date.now() - began); noteQuery(performance.now() - beganHr); markPhase("reader"); }
 };
 /** The label the shard is on, and whether it is reading the question or waiting for the database (the watchdog stops a reader that overruns). */
 let currentId = "";
@@ -208,7 +209,7 @@ let hits = 0, misses = 0;
 const execute = (sql: string): unknown[][] => {
   if (!cacheOut) return live(sql);
   const k = sqlKey(sql), hit = cache.get(k);
-  if (hit) { hits++; return structuredClone(hit) as unknown[][]; }
+  if (hit) { hits++; noteCacheHit(); return structuredClone(hit) as unknown[][]; }
   misses++;
   const rows = live(sql);
   cache.set(k, frozen(structuredClone(rows) as unknown[][]));
@@ -266,11 +267,13 @@ function spotSet(ls: Label[]): Label[] {
 const FIRST = Number(arg("--first", "0")) || 0;
 const firstN = (ls: Label[]) => { let n = 0; return ls.filter((l) => l.expected.outcome === "exclude" || ++n <= FIRST); };
 const labels = FIRST ? firstN(SPOT ? spotSet(allLabels) : allLabels) : SPOT ? spotSet(allLabels) : allLabels;
+// Stage times ride beside `got` on each progress row (never inside it: the digest and the buckets read `got` only).
+const stagesOf = new Map<string, unknown>();
 const readProgress = (file: string, into: Map<string, Got | null>) => {
   if (!fs.existsSync(file)) return;
   for (const line of fs.readFileSync(file, "utf8").split("\n")) {
     if (!line.trim()) continue;
-    try { const r = JSON.parse(line); into.set(r.id, r.got); } catch { /* a line cut short by a stopped run */ }
+    try { const r = JSON.parse(line); into.set(r.id, r.got); if (r.stages) stagesOf.set(r.id, r.stages); } catch { /* a line cut short by a stopped run */ }
   }
 };
 const shardFile = (i: number) => `${PROGRESS}.w${i}`;
@@ -314,7 +317,7 @@ if (!SHARD) {
   if (shards.length) {
     const have = new Map<string, Got | null>(); readProgress(PROGRESS, have);
     // In the labels' order, so a run's progress file does not depend on how many shards made it.
-    const add = labels.filter((l) => done.has(l.id) && !have.has(l.id)).map((l) => JSON.stringify({ id: l.id, got: done.get(l.id) }) + "\n").join("");
+    const add = labels.filter((l) => done.has(l.id) && !have.has(l.id)).map((l) => JSON.stringify({ id: l.id, got: done.get(l.id), ...(stagesOf.has(l.id) ? { stages: stagesOf.get(l.id) } : {}) }) + "\n").join("");
     fs.appendFileSync(PROGRESS, add);
     for (const f of shards) { fs.unlinkSync(f); if (fs.existsSync(`${f}.current`)) fs.unlinkSync(`${f}.current`); }
   }
@@ -326,7 +329,7 @@ if (WORKERS === 1 || SHARD) labels.forEach((l, i) => {
   if (ran >= limit || !mine(i)) return;
   if (done.has(l.id) || l.expected.outcome === "exclude") return;
   const t = Date.now();
-  currentId = l.id; startReaderClock(READER_MS);
+  currentId = l.id; startReaderClock(READER_MS); startStages();
   if (SHARD) fs.writeFileSync(`${PROGRESS}.current`, l.id);
   const once = () => (l.kind === "follow-up" && l.previous ? shadowFollowUp(l.previous, l.question, deps) : shadowAnswer(l.question, deps));
   let g: Got | null;
@@ -361,7 +364,14 @@ if (WORKERS === 1 || SHARD) labels.forEach((l, i) => {
     if (/duckdb executor:/.test(String(e))) throw e;
     g = { kind: "error", source: null, reason: String(e).slice(0, 120), ms: Date.now() - t };
   }
-  fs.appendFileSync(PROGRESS, JSON.stringify({ id: l.id, got: g }) + "\n");
+  const st = endStages(), totalMs = Date.now() - t;
+  const stages = st ? (() => {
+    const s3 = (ms: number) => Math.round(ms) / 1000;
+    // planning and writing are done by the model in the product; the gate's engine has neither stage, so they are 0 (model_calls 0).
+    return { total_s: s3(totalMs), place_resolve_s: s3(st.placeMs), planning_s: 0, db_s: s3(st.dbMs), db_queries: st.dbQueries, cache_hits: st.cacheHits, writing_s: 0, model_calls: st.modelCalls, model_s: s3(st.modelMs), other_s: s3(Math.max(0, totalMs - st.placeMs - st.dbMs - st.modelMs)) };
+  })() : undefined;
+  fs.appendFileSync(PROGRESS, JSON.stringify({ id: l.id, got: g, ...(stages ? { stages } : {}) }) + "\n");
+  if (stages) stagesOf.set(l.id, stages);
   currentId = ""; startReaderClock(null);
   if (SHARD) fs.writeFileSync(`${PROGRESS}.current`, "");
   done.set(l.id, g);

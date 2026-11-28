@@ -15,6 +15,7 @@ import path from "node:path";
 import type { Place } from "../nibrs-plan/plan";
 import { postalState } from "../nibrs-plan/state-codes";
 import { isCommonEnglishWord } from "../english-common-words";
+import { timePlace } from "../stage-timing";
 
 /** `aliases`: the crosswalk's place names for the agency; `sources`: "nibrs", "crime_index" (which builds have it). */
 export type Agency = { ori: string; kind: "city" | "county"; name: string; state: string; population: number; year: number; aliases?: string[]; sources?: string[] };
@@ -178,7 +179,10 @@ export function agencyInState(idx: PlaceIndex, name: string, stateCode: string):
 export const stateCodeOf = (name: string): string | undefined => STATE_BY_NAME[name.toLowerCase()] ?? (/^district of columbia$/i.test(name) ? "DC" : undefined);
 const REQUEST_WORD =/^(?:just|only|show|me|compare|using|use|calculate|give|tell|get|find|list|display|plot|chart|graph|see|view|what|about|data|now|please|also|then|so|ok|okay)\s+\S/i;
 export function resolvePlace(idx: PlaceIndex, value: string, text: string, inList = false): PlaceResolution {
-  const m = /^(?:(city|county):(.+):([A-Z]{2})?|ambiguous:(.+))$/.exec(value);
+  return timePlace(() => resolvePlaceUntimed(idx, value, text, inList));
+}
+function resolvePlaceUntimed(idx: PlaceIndex, value: string, text: string, inList = false): PlaceResolution {
+  const m =/^(?:(city|county):(.+):([A-Z]{2})?|ambiguous:(.+))$/.exec(value);
   if (!m) return { kind: "unresolved", why: `the slice resolves cities and counties only (${value})` };
   let name = (m[2] ?? m[4]).trim();
   // A county read with the words before it at the start of a question ("just show worcester county", "Compare Jefferson
