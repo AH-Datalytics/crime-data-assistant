@@ -26,6 +26,7 @@ import { fmt, runs } from "./deliver";
 import { aboutPeople } from "./presentation";
 import { periodTitle, titleCase } from "./titles";
 import { agencySubject, changeSentence, countSentence, nationSubject, rateSentence, seriesTitle, titleTimeframe, type Subject } from "./headline";
+import { explainTag } from "./explain";
 
 /** The cohort sentence; the people clause only when the population is known (the final panel before 2025 has none, so never "roughly 0 people"). */
 const cohortSentence = (agencies: number, population: number | null | undefined, from: string, to: string): string =>
@@ -119,8 +120,8 @@ export function groupMonths(b: CurrentBuild, states: string[] | null, measure: s
  * where both hold it); an agency with a month missing drops out of the span's sample. `states` null for the nation. The
  * `sample` flag is not used. Returns each month's total, the agencies counted and the people they cover (current_crime's latest population).
  */
-export function groupSpanMonths(b: CurrentBuild, states: string[] | null, measure: string, from: Month, to: Month, execute: (sql: string) => unknown[][]):
-  { values: Map<Month, number | null>; agencies: number; population: number } {
+export function groupSpanMonths(b: CurrentBuild, states: string[] | null, measure: string, from: Month, to: Month, execute: (sql: string) => unknown[][], forRate = false):
+  { values: Map<Month, number | null>; agencies: number; population: number; populations?: Map<Month, number | null> } {
   const col = CURRENT_MEASURE[measure];
   const key = "printf('%04d-%02d', year, month)";
   const finalExpr = PARTS[col] ? `CASE WHEN ${PARTS[col].map((p) => `${p}_total IS NULL`).join(" OR ")} THEN NULL ELSE ${PARTS[col].map((p) => `${p}_total`).join(" + ")} END` : `${col}_total`;
@@ -130,11 +131,19 @@ export function groupSpanMonths(b: CurrentBuild, states: string[] | null, measur
       UNION ALL SELECT c.ori, ${key.replace(/year/g, "c.year").replace(/month/g, "c.month")} AS ym, c.${col}_total AS v FROM read_parquet('${b.root}/current_crime.parquet') c
         WHERE ${where.replace(/\byear\b/g, "c.year").replace(/\bmonth\b/g, "c.month").replace(/\bstate\b/g, "c.state")}
         AND NOT EXISTS (SELECT 1 FROM read_parquet('${b.root}/current_final.parquet') f WHERE f.ori = c.ori AND f.year = c.year AND f.month = c.month)),
-    full_span AS (SELECT ori FROM u WHERE v IS NOT NULL GROUP BY ori HAVING count(*) = ${n})`;
+    ${forRate ? `pm AS (SELECT c.ori, ${key.replace(/year/g, "c.year").replace(/month/g, "c.month")} AS ym, c.population AS pop FROM read_parquet('${b.root}/current_crime.parquet') c
+        WHERE c.population > 0 AND ${key.replace(/year/g, "c.year").replace(/month/g, "c.month")} >= ${q(b.firstMonth)} AND ${key.replace(/year/g, "c.year").replace(/month/g, "c.month")} BETWEEN ${q(from)} AND ${q(to)}
+        UNION ALL SELECT a.ori, printf('%04d-%02d', a.year, mm.m) AS ym, a.population AS pop FROM read_parquet('${b.root}/agency_crime.parquet') a, (SELECT unnest(range(1, 13)) AS m) mm
+        WHERE a.population > 0 AND printf('%04d-%02d', a.year, mm.m) < ${q(b.firstMonth)} AND printf('%04d-%02d', a.year, mm.m) BETWEEN ${q(from)} AND ${q(to)} AND a.ori IN (SELECT ori FROM u)),
+      ` : ""}full_span AS (SELECT ori FROM u WHERE v IS NOT NULL GROUP BY ori HAVING count(*) = ${n}${forRate ? ` INTERSECT SELECT ori FROM pm GROUP BY ori HAVING count(*) = ${n}` : ""})`;
   const out = new Map<Month, number | null>(months(from, to).map((m) => [m, null]));
   for (const [ym, v] of execute(`${cte} SELECT ym, sum(v) FROM u WHERE ori IN (SELECT ori FROM full_span) GROUP BY ym`)) out.set(String(ym), num(v));
   const head = execute(`${cte} SELECT count(*), coalesce(sum(p.population), 0) FROM full_span s LEFT JOIN (SELECT ori, population FROM read_parquet('${b.root}/current_crime.parquet') WHERE ${key} = ${q(to)}) p USING (ori)`)[0] ?? [0, 0];
-  return { values: out, agencies: Number(head[0]), population: Number(head[1] ?? 0) };
+  if (!forRate) return { values: out, agencies: Number(head[0]), population: Number(head[1] ?? 0) };
+  // A rate's denominator: each sample agency's own population in each month (current_crime's from the first month on, Crime Index's yearly before it).
+  const populations = new Map<Month, number | null>(months(from, to).map((m) => [m, null]));
+  for (const [ym, p] of execute(`${cte} SELECT ym, sum(pop) FROM pm WHERE ori IN (SELECT ori FROM full_span) GROUP BY ym`)) populations.set(String(ym), num(p));
+  return { values: out, agencies: Number(head[0]), population: Number(head[1] ?? 0), populations };
 }
 
 /** An agency's current population: its row's in `month`, else its latest earlier row's; null when none is above zero. */
@@ -288,7 +297,7 @@ export function answerCurrent(cq: CurrentQuestion, b: CurrentBuild, execute: (sq
   const first = b.finalFirstMonth;
   const covered = span.filter((m) => m >= first && m <= b.lastMonth);
   if (group && cq.statistic === "rate" && covered.length && covered[0] < b.firstMonth)
-    return { kind: "current-decline", explanation: `A rate for a state or the nation is given from ${monthWords(b.firstMonth)}, the first month of the published Consistent Reporting Agencies, not before it.` };
+    return { kind: "current-decline", explanation: "A rate for a state or the nation isn't available for these months." };
   const holds = `Current Trends ${group ? "totals" : "figures"} in the data cover ${spanWords(first, b.lastMonth)}`;
   // A cumulative total needs every one of its months (design note, section 3): never the part the data holds.
   if (!covered.length || (cq.form !== "months" && covered.length !== span.length))
@@ -345,9 +354,9 @@ export function answerCurrent(cq: CurrentQuestion, b: CurrentBuild, execute: (sq
     if (cq.form === "rolling" && cq.window?.average) {
       if (rate) return { kind: "current-decline", explanation: `A rolling average is of counts; ask for the ${one} rate over the ${wn} months instead.` };
       const avg = Math.round((10 * c.value) / wn) / 10;
-      return { kind: "current", question: cq, period, meaning: meaning([]), coverage, read,
+      return explainTag("current:answerCurrent.DELIVER_CURRENT", { kind: "current", question: cq, period, meaning: meaning([]), coverage, read,
         delivered: { table: { columns: [{ binding: { kind: "statistic", as: "x" }, header: `${ucFirst(words)}, average per month over ${wn} months` }], rows: [[avg]] },
-          text: [`${subjectOf(cq.place).text} averaged ${avg.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ${words} a month ${what}.`, `That is ${fmt(c.value)} in all.`, ...head, ...cohortLine, ...leftOutLine, source] } };
+          text: [`${subjectOf(cq.place).text} averaged ${avg.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} ${words} a month ${what}.`, `That is ${fmt(c.value)} in all.`, ...head, ...cohortLine, ...leftOutLine, source] } });
     }
     if (rate) {
       // The population: the agency's in the span's last month; a group's, its counted agencies' summed population then.
@@ -357,13 +366,13 @@ export function answerCurrent(cq: CurrentQuestion, b: CurrentBuild, execute: (sq
       const r = base ? currentRate(base.count, base.population, covered.length) : null;
       if (r === null || !base) return { kind: "current-decline", explanation: `Crime Index gives no population for ${where} in ${monthWords(period.to)}, so there is no rate.` };
       const rateLine = cq.place.kind === "group" ? [`The rate counts the ${fmt(base.agencies)} Consistent Reporting ${base.agencies === 1 ? "Agency" : "Agencies"} with a ${one} figure for every month, ${fmt(base.count)} ${words} among roughly ${aboutPeople(base.population!)} people.`] : [];
-      return { kind: "current", question: cq, period, meaning: meaning([]), coverage, read,
+      return explainTag("current:answerCurrent.DELIVER_CURRENT_2", { kind: "current", question: cq, period, meaning: meaning([]), coverage, read,
         delivered: { table: { columns: [{ binding: { kind: "statistic", as: "x" }, header: `${ucFirst(words)} per 100,000` }], rows: [[r]] },
-          text: [rateSentence(subjectOf(cq.place), one, what.replace(/^(?:in|from) /, ""), r.toFixed(1), /^from /.test(what) ? "from" : "in"), "Not scaled to a full year.", ...head, ...(cq.place.kind === "agency" ? [`That is ${fmt(base.count)} ${words}.`] : rateLine), ...cohortLine, source] } };
+          text: [rateSentence(subjectOf(cq.place), one, what.replace(/^(?:in|from) /, ""), r.toFixed(1), /^from /.test(what) ? "from" : "in"), "Not scaled to a full year.", ...head, ...(cq.place.kind === "agency" ? [`That is ${fmt(base.count)} ${words}.`] : rateLine), ...cohortLine, source] } });
     }
-    return { kind: "current", question: cq, period, meaning: meaning([]), coverage, read,
+    return explainTag("current:answerCurrent.DELIVER_CURRENT_3", { kind: "current", question: cq, period, meaning: meaning([]), coverage, read,
       delivered: { table: { columns: [{ binding: { kind: "statistic", as: "x" }, header: ucFirst(words) }], rows: [[c.value]] },
-        text: [countSentence(subjectOf(cq.place), fmt(c.value), words, what.replace(/^(?:in|from) /, ""), /^from /.test(what) ? "from" : "in"), ...head, ...cohortLine, ...leftOutLine, source] } };
+        text: [countSentence(subjectOf(cq.place), fmt(c.value), words, what.replace(/^(?:in|from) /, ""), /^from /.test(what) ? "from" : "in"), ...head, ...cohortLine, ...leftOutLine, source] } });
   }
   // P96: month by month, each month's count per 100,000 of that month's population, not annualized. A group's month has a
   // rate only when every agency counted has a figure (its population covers them all).
@@ -377,19 +386,19 @@ export function answerCurrent(cq: CurrentQuestion, b: CurrentBuild, execute: (sq
     const noRate = covered.filter((_, i) => rates[i] === null).map(monthWords);
     const rateCols: ResultTable["columns"] = [{ binding: { kind: "grouping", dimension: "time.month" }, header: "Month", ordered: true },
       { binding: { kind: "statistic", as: "x" }, header: `${ucFirst(words)} per 100,000 for the month` }];
-    return { kind: "current", question: cq, period, meaning: meaning(["month"]), coverage, read,
+    return explainTag("current:answerCurrent.DELIVER_CURRENT_4", { kind: "current", question: cq, period, meaning: meaning(["month"]), coverage, read,
       delivered: { table: { columns: rateCols, rows: covered.map((m, i) => [m, rates[i]]) },
         text: [covered.length === 1 && rates[0] !== null
           ? rateSentence(subjectOf(cq.place), one, monthWords(covered[0]), rates[0]!.toFixed(1))
           : seriesTitle(spanTitle(period.from, period.to), titleCase(`${one} rate`), "Month", where), ...head, ...cohortLine, ...outside,
-          ...(noRate.length ? [`No rate for ${noRate.join(", ")}: ${group ? "an agency counted had no figure or there was no population" : "no figure or no population"}, shown blank.`] : []), source] } };
+          ...(noRate.length ? [`No rate for ${noRate.join(", ")}: ${group ? "an agency counted had no figure or there was no population" : "no figure or no population"}, shown blank.`] : []), source] } });
   }
   const blanks = covered.filter((_, i) => vals[i] === null).map(monthWords);
   const columns: ResultTable["columns"] = [{ binding: { kind: "grouping", dimension: "time.month" }, header: "Month", ordered: true }, { binding: { kind: "statistic", as: "x" }, header: ucFirst(words) }];
-  return { kind: "current", question: cq, period, meaning: meaning(["month"]), coverage, read,
+  return explainTag("current:answerCurrent.DELIVER_CURRENT_5", { kind: "current", question: cq, period, meaning: meaning(["month"]), coverage, read,
     delivered: { table: { columns, rows: covered.map((m, i) => [m, vals[i]]) },
       text: [seriesTitle(spanTitle(period.from, period.to), ucFirst(words), "Month", where), ...head, ...cohortLine, ...outside, ...leftOutLine,
-        ...(blanks.length ? [`No figure is available for ${blanks.join(", ")}: shown blank, not zero.`] : []), source] } };
+        ...(blanks.length ? [`No figure is available for ${blanks.join(", ")}: shown blank, not zero.`] : []), source] } });
 }
 
 /* ------------------------------------------- rankings and sets (2026) ------------------------------------------ */
@@ -487,7 +496,7 @@ export function answerCurrentRanking(rq: CurrentRankQuestion, b: CurrentBuild, h
   text.push("Source: Crime Index.");
   const header = rate ? `${ucFirst(SINGULAR[col])} rate per 100,000` : ucFirst(WORDS[col]);
   const period = { from: rq.from, to: rq.to };
-  return {
+  return explainTag("current:answerCurrentRanking.DELIVER_CURRENT", {
     kind: "current", question: { measure: rq.measure, place: { kind: "group", states: rq.state === "US" ? null : [rq.state], label: where }, from: rq.from, to: rq.to, form: "total", statistic: rq.statistic,
       agencies: shown.map((e) => ({ ori: e.ori, label: e.name, state: e.state })) } as CurrentQuestion,
     period,
@@ -498,7 +507,7 @@ export function answerCurrentRanking(rq: CurrentRankQuestion, b: CurrentBuild, h
       rows: shown.map((e) => [e.name, e.value]) } as unknown as ResultTable, text },
     coverage: [],
     read: { tables: ["current_crime", "agency_crime"], table: "current_crime", column: `${col}_total`, release: b.release },
-  };
+  });
 }
 
 /**
@@ -531,12 +540,12 @@ export function answerCurrentSeveral(cq: { measure: string; places: Extract<Curr
   const period = { from: covered[0], to: covered[covered.length - 1] };
   const hm = HISTORICAL_MEASURE[cq.measure];
   const first = cq.places[0];
-  return {
+  return explainTag("current:answerCurrentSeveral.DELIVER_CURRENT", {
     kind: "current", period, coverage: [], read: { tables: ["current_final", "current_crime"], table: "current_final + current_crime", column: `${col}_total`, release: b.release },
     question: { measure: cq.measure, place: first, agencies: cq.places.slice(1), from: cq.from, to: cq.to, form: "months", statistic: "count" },
     meaning: { source: "rtci", places: cq.places.map((a) => ({ kind: "agency" as const, name: a.name, state: a.state })), period, measures: [{ name: hm.name, unit: hm.unit }], filters: [], groupings: ["agency", "month"], statistic: "count" },
     delivered: { table: { columns, rows }, text: [seriesTitle(spanTitle(period.from, period.to), ucFirst(words), "Month", listed), ...(cq.agencyLine ? [cq.agencyLine] : []), ...outside, ...gapLines, "Source: Crime Index."] },
-  };
+  });
 }
 
 /** The most places one monthly-rate answer holds (Jeff 2026-11-18, through the coordinator: a sixth asks to name fewer). */
@@ -577,12 +586,12 @@ function answerCurrentSeveralRate(cq: { measure: string; places: Extract<Current
   const rows = per.flatMap((x) => covered.map((m) => [x.a.name, m, rateOf(x, m)] as (string | number | null)[]));
   const period = { from: covered[0], to: covered[covered.length - 1] };
   const hm = HISTORICAL_MEASURE[cq.measure];
-  return {
+  return explainTag("current:answerCurrentSeveralRate.DELIVER_CURRENT", {
     kind: "current", period, coverage: [], read: { tables: ["current_final", "current_crime"], table: "current_final + current_crime", column: `${col}_total`, release: b.release },
     question: { measure: cq.measure, place: per[0].a, agencies: per.slice(1).map((x) => x.a), from: cq.from, to: cq.to, form: "months", statistic: "rate" },
     meaning: { source: "rtci", places: per.map((x) => ({ kind: "agency" as const, name: x.a.name, state: x.a.state })), period, measures: [{ name: hm.name, unit: hm.unit }], filters: [], groupings: ["agency", "month"], statistic: "rate" },
     delivered: { table: { columns, rows }, text: [seriesTitle(spanTitle(period.from, period.to), titleCase(`${one} rate`), "Month", listed), ...(cq.agencyLine ? [cq.agencyLine] : []), ...noPopLines, ...outside, ...gapLines, "Source: Crime Index."] },
-  };
+  });
 }
 
 /** The month `n` months after `m` (negative n: before). */
@@ -609,8 +618,7 @@ export function answerCurrentRolling(cq: { measure: string; places: CurrentPlace
   // A rolling rate (Jeff 2026-11-23, P281): each window's count over the window's month-weighted population (the mean of its months'
   // populations, so each year's population is weighted by its months in the window), per 100,000, one decimal, not annualized.
   const asRate = cq.statistic === "rate";
-  if (asRate && cq.places.some((p) => p.kind === "group") && shiftMonth(cq.from, -(w - 1)) < b.firstMonth)
-    return { kind: "current-decline", explanation: `A rolling rate for a state or the nation is given from ${monthWords(b.firstMonth)}, the first month of the published Consistent Reporting Agencies, so the ${w}-month windows ending ${spanWords(cq.from, cq.to)} are not all in it.` };
+  const sampleNote = new Set<string>();
   const to = cq.to > b.lastMonth ? b.lastMonth : cq.to;
   const need = shiftMonth(cq.from, -(w - 1));
   const holds = `Current Trends figures in the data cover ${spanWords(b.finalFirstMonth, b.lastMonth)}`;
@@ -618,14 +626,14 @@ export function answerCurrentRolling(cq: { measure: string; places: CurrentPlace
   const span = months(need, to);
   const per = cq.places.map((p) => {
     let values: Map<Month, number | null>;
-    let cov: { agencies: number; population: number; from: Month } | null = null;
+    let cov: { agencies: number; population: number; from: Month; through: Month } | null = null;
     let pops = new Map<Month, number | null>();
     const groupNoPop = new Map<Month, number>();
     if (p.kind === "agency") {
       values = agencyMonths(b, p.ori, cq.measure, need, to, execute);
       if (asRate) pops = agencyMonthPopulations(b, p.ori, span, execute);
     } else {
-      if (need >= b.firstMonth) {
+      if (need >= b.firstMonth && !asRate) {
         // The windows' whole lookback is inside the published sample's life (2025-01 on): the published Consistent Reporting Agencies
         // (the `sample` flag), so the figure matches crimeindex.org (Jeff 2026-11-19).
         const g = groupMonths(b, p.states, cq.measure, need, to, execute, asRate);
@@ -635,12 +643,18 @@ export function answerCurrentRolling(cq: { measure: string; places: CurrentPlace
         values = new Map(span.map((m) => [m, asRate && (g.get(m)?.blank ?? 0) > 0 ? null : g.get(m)?.value ?? null]));
         if (asRate) pops = new Map(span.map((m) => [m, (g.get(m)?.population ?? 0) > 0 ? g.get(m)!.population : null]));
         const last = g.get(to);
-        cov = last ? { agencies: last.agencies, population: last.population, from: b.firstMonth } : null;
+        cov = last ? { agencies: last.agencies, population: last.population, from: b.firstMonth, through: to } : null;
       } else {
         // A lookback that reaches before 2025: the agencies with a figure in every month of it, summed (Jeff 2026-11-19).
-        const g = groupSpanMonths(b, p.states, cq.measure, need, to, execute);
+        // A rate (Coordinator 2026-12-05): ONE fixed sample, the agencies with a figure and a population in every month of the whole span,
+        // whatever range was asked, so the same month never reads differently; each agency's own population is the denominator.
+        const fixed = asRate;
+        const g = groupSpanMonths(b, p.states, cq.measure, fixed ? b.finalFirstMonth : need, fixed ? b.lastMonth : to, execute, asRate);
         values = g.values;
-        cov = g.agencies ? { agencies: g.agencies, population: g.population, from: need } : null;
+        if (asRate && g.populations) pops = new Map(span.map((m) => [m, (g.populations!.get(m) ?? 0) > 0 ? g.populations!.get(m)! : null]));
+        // The sentence names the months the sample was actually selected over: the whole build for a rate (fixed sample), else the span asked.
+        cov = g.agencies ? { agencies: g.agencies, population: g.population, from: fixed ? b.finalFirstMonth : need, through: fixed ? b.lastMonth : to } : null;
+        if (asRate) sampleNote.add(p.states === null ? "nation" : "state");
       }
     }
     const raw = span.map((m) => values.get(m) ?? null);
@@ -675,16 +689,18 @@ export function answerCurrentRolling(cq: { measure: string; places: CurrentPlace
   const preLines = per.flatMap((x) => (x.preBlanks.length ? [`No figure is available for ${runs(x.preBlanks)}${several ? ` for ${x.p.label}` : ""}, before the first month shown: the first ${x.preWindows} ${w}-month window${x.preWindows === 1 ? " is" : "s are"} blank, not zero.`] : []));
   const dropLines = per.flatMap((x) => (x.groupNoPop.size ? [`Agencies with no population in a month are left out of both the count and the population for ${runs([...x.groupNoPop.keys()])}${several ? ` for ${x.p.label}` : ""}: ${[...x.groupNoPop.values()].reduce((s, n) => Math.max(s, n), 0)} at most in a month.`] : []));
   const rateLine = asRate ? [`Each rate is the ${w}-month count per 100,000 of the population averaged over those months, not scaled to a full year.`] : [];
-  const cohortLine = per.flatMap((x) => (x.cov ? [cohortSentence(x.cov.agencies, x.cov.population, x.cov.from, to)] : []));
+  const cohortLine = per.flatMap((x) => (x.cov ? [cohortSentence(x.cov.agencies, x.cov.population, x.cov.from, x.cov.through)] : []));
+  const sampleLine = [...sampleNote].flatMap((k) => [`This is a sample of agencies, not the whole ${k}: the rate is per 100,000 people in those agencies, using each agency's own population.`,
+    ...(k === "nation" ? ["Large cities make up more of this sample than of the country, so the rate runs higher than the national rate."] : [])]);
   const period = { from: cq.from, to };
   const first = cq.places[0];
   const places: Meaning["places"] = per.flatMap((x): Meaning["places"][number][] => (x.p.kind === "agency" ? [{ kind: "agency", name: x.p.name, state: x.p.state }]
     : x.p.states === null ? [{ kind: "national", name: "United States" }] : x.p.states.map((st) => ({ kind: "state" as const, name: stateName(st), state: st }))));
   const tables = [...(need < b.firstMonth ? ["current_final"] : []), ...(to >= b.firstMonth ? ["current_crime"] : [])];
-  return {
+  return explainTag("current:answerCurrentRolling.DELIVER_CURRENT", {
     kind: "current", period, coverage: [], read: { tables, table: tables.join(" + "), column: `${col}_total`, release: b.release },
     question: { measure: cq.measure, place: first, agencies: several && first.kind === "agency" ? cq.places.slice(1).filter((p): p is Extract<CurrentPlace, { kind: "agency" }> => p.kind === "agency") : undefined, from: cq.from, to, form: "months", statistic: asRate ? "rate" : "count" },
     meaning: { source: "rtci", places, period, measures: [{ name: hm.name, unit: hm.unit }], filters: [], groupings: several ? ["agency", "month"] : ["month"], statistic: asRate ? "rate" : "count" },
-    delivered: { table: { columns, rows }, text: [seriesTitle(spanTitle(period.from, period.to), asRate ? `Rolling ${w}-Month ${ucFirst(SINGULAR[col])} Rate` : cq.average ? `Rolling ${w}-Month Average ${ucFirst(words)}` : `Rolling ${w}-Month ${ucFirst(words)}`, "Month", listed), ...(cq.agencyLine ? [cq.agencyLine] : []), ...(cq.outside ? [cq.outside] : []), ...rateLine, ...cohortLine, ...preLines, ...gapLines, ...dropLines, ...popLines, "Source: Crime Index."] },
-  };
+    delivered: { table: { columns, rows }, text: [seriesTitle(spanTitle(period.from, period.to), asRate ? `Rolling ${w}-Month ${ucFirst(SINGULAR[col])} Rate` : cq.average ? `Rolling ${w}-Month Average ${ucFirst(words)}` : `Rolling ${w}-Month ${ucFirst(words)}`, "Month", listed), ...(cq.agencyLine ? [cq.agencyLine] : []), ...(cq.outside ? [cq.outside] : []), ...rateLine, ...cohortLine, ...sampleLine, ...preLines, ...gapLines, ...dropLines, ...popLines, "Source: Crime Index."] },
+  });
 }

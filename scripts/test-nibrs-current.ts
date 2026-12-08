@@ -83,25 +83,51 @@ assert.equal(currentRate(88, 100000, 0), null);
   const nopop = (sql: string): unknown[][] => (sql.includes("max(year)") ? [[2023]] : sql.includes("current_crime") && !sql.includes("UNION ALL") ? [["2025-01", 569_000], ["2025-03", 569_000]] : fake(sql));
   const b2 = answerCurrentRolling({ measure: "murder", places: [place], from: "2025-03", to: "2025-03", window: 12, statistic: "rate" }, bld, nopop);
   assert.ok(b2.kind === "current" && b2.delivered.table.rows[0][1] === null && b2.delivered.text.some((t) => t.includes("No population is available for February 2025")));
-  // A state or the nation whose windows start before the published sample does not get a rate.
+  // A state or the nation gets a rate over one fixed sample of agencies (Coordinator 2026-12-05), with the sample said.
   const early = answerCurrentRolling({ measure: "murder", places: [{ kind: "group", states: null, label: "The United States" }], from: "2025-03", to: "2025-03", window: 12, statistic: "rate" }, bld, fake);
-  assert.equal(early.kind, "current-decline");
-  // Codex 454 finding 1: a sample agency with a count and no population leaves BOTH the count and the population (the read says so in its
-  // SQL), and the answer names it; the rate is the remaining agencies' count over their population.
+  assert.equal(early.kind, "current");
+  assert.ok(early.kind === "current" && early.delivered.text.includes("This is a sample of agencies, not the whole nation: the rate is per 100,000 people in those agencies, using each agency's own population."));
+  // The nation's rate adds that large cities are over-represented in the sample (Jeff 2026-12-05), after the sample note; a state's does not.
+  const LARGE = "Large cities make up more of this sample than of the country, so the rate runs higher than the national rate.";
+  assert.ok(early.kind === "current" && early.delivered.text.indexOf(LARGE) === early.delivered.text.findIndex((t) => t.startsWith("This is a sample of agencies")) + 1, "nation sentence follows the sample note");
+  if (process.env.SHOW_ROLLING) console.log(JSON.stringify(early.kind === "current" ? early.delivered.text : early, null, 1));
+  const tx = answerCurrentRolling({ measure: "murder", places: [{ kind: "group", states: ["TX"], label: "Texas" }], from: "2025-03", to: "2025-03", window: 12, statistic: "rate" }, bld, fake);
+  assert.ok(tx.kind === "current" && !tx.delivered.text.includes(LARGE), "not on a state");
+  // A state or nation rate is over ONE fixed sample (Coordinator 2026-12-05): the agencies with a figure and a population in every month of
+  // the whole span, each agency's own population the denominator; the same sample whatever range was asked.
   {
     const sqls: string[] = [];
-    const grp = (sql: string): unknown[][] => (sqls.push(sql), [["2025-01", 10, 4, 100_000, 0, 1], ["2025-02", 10, 4, 100_000, 0, 0], ["2025-03", 10, 4, 100_000, 0, 0]]);
+    const grp = (sql: string): unknown[][] => {
+      sqls.push(sql);
+      if (sql.includes("SELECT ym, sum(v)")) return [["2025-01", 10], ["2025-02", 10], ["2025-03", 10]];
+      if (sql.includes("SELECT ym, sum(pop)")) return [["2025-01", 100_000], ["2025-02", 100_000], ["2025-03", 100_000]];
+      return [[4, 100_000]];
+    };
     const nation = { kind: "group" as const, states: null, label: "The United States" };
     const g = answerCurrentRolling({ measure: "murder", places: [nation], from: "2025-03", to: "2025-03", window: 3, statistic: "rate" }, bld, grp);
-    assert.ok(sqls[0].includes("sum(murder_total) FILTER (WHERE population > 0)") && sqls[0].includes("sum(population) FILTER (WHERE population > 0)"), "no population: out of the count and the population");
+    assert.ok(sqls.every((s) => !/BETWEEN '2025-01' AND/.test(s)) && sqls[0].includes("BETWEEN '2017-01' AND '2026-08'"), "the fixed span, not the asked range");
+    assert.ok(sqls[0].includes("INTERSECT SELECT ori FROM pm"), "a population in every month");
     assert.ok(g.kind === "current" && g.delivered.table.rows[0][1] === 30, JSON.stringify(g));
-    assert.ok(g.kind === "current" && g.delivered.text.some((t) => t.includes("no population in a month are left out of both the count and the population")), "named");
-    // Every agency without a population: no rate, never a count over nothing.
+    assert.ok(g.kind === "current" && g.delivered.text.includes("This is a sample of agencies, not the whole nation: the rate is per 100,000 people in those agencies, using each agency's own population."), "named");
+    // A month without a sample population has no rate.
     const none = answerCurrentRolling({ measure: "murder", places: [nation], from: "2025-03", to: "2025-03", window: 3, statistic: "rate" }, bld,
-      () => [["2025-01", null, 0, null, 0, 4], ["2025-02", null, 0, null, 0, 4], ["2025-03", null, 0, null, 0, 4]]);
+      (sql) => (sql.includes("SELECT ym, sum(pop)") ? [["2025-01", 100_000], ["2025-03", 100_000]] : grp(sql)));
     assert.ok(none.kind === "current" && none.delivered.table.rows[0][1] === null);
-  }
-  // Codex 454 finding 2 (P281): a count month missing before the first month shown is named, with the windows it blanks.
+    // The cohort sentence names the months the sample was really selected over: the build's whole span, whatever range was asked
+    // (Coordinator 2026-12-05: "through December 2025" was wrong, the build's last month is August 2026). It must follow the build.
+    const states = { kind: "group" as const, states: ["TX"], label: "Texas" };
+    for (const lastMonth of ["2026-08", "2026-12"]) {
+      const bl = { ...bld, lastMonth };
+      const words = `${new Date(`${lastMonth}-15T00:00:00Z`).toLocaleString("en-US", { month: "long", timeZone: "UTC" })} ${lastMonth.slice(0, 4)}`;
+      for (const place of [nation, states]) for (const [from, to] of [["2025-03", "2025-03"], ["2025-01", "2025-02"]]) {
+        const r = answerCurrentRolling({ measure: "murder", places: [place], from, to, window: 2, statistic: "rate" }, bl, grp);
+        assert.ok(r.kind === "current", JSON.stringify(r));
+        const line = r.kind === "current" ? r.delivered.text.find((t) => t.includes("reported every month from")) : undefined;
+        assert.ok(line, `${place.label} ${from}-${to}: no cohort sentence`);
+        assert.ok(line!.endsWith(`from January 2017 through ${words}.`), `${place.label} ${from}-${to} build ${lastMonth}: ${line}`);
+      }
+    }
+  }  // Codex 454 finding 2 (P281): a count month missing before the first month shown is named, with the windows it blanks.
   {
     const b3 = { root: "/ci", release: "r", firstMonth: "2025-01", lastMonth: "2026-12", finalFirstMonth: "2017-01" };
     const all = months("2025-02", "2026-12").filter((m) => m !== "2025-12").map((m) => [m, 5] as [string, number]);
@@ -140,7 +166,7 @@ assert.equal(early.kind, "current-decline");
 assert.match((early as { explanation: string }).explanation, /^No agency has a figure in every month from January 2024 through June 2024, so there is no total to give\.$/);
 const earlyRate = answerCurrent({ measure: "murder", place: nation, from: "2024-01", to: "2024-06", form: "months", statistic: "rate" }, b, stub([]));
 assert.equal(earlyRate.kind, "current-decline");
-assert.match((earlyRate as { explanation: string }).explanation, /^A rate for a state or the nation is given from January 2025, the first month of the published Consistent Reporting Agencies, not before it\.$/);
+assert.match((earlyRate as { explanation: string }).explanation, /^A rate for a state or the nation isn't available for these months\.$/);
 const ytdOut = answerCurrent({ measure: "murder", place: nation, from: "2024-12", to: "2025-02", form: "rolling" }, b, stub([]));
 assert.equal(ytdOut.kind, "current-decline", "a rolling 12 reaching before the group's first month with no agency complete over it is never the part held");
 

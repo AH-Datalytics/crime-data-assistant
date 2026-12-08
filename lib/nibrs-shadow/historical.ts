@@ -22,9 +22,10 @@ import { pct1, rankAgencies, truncatedTieSentence } from "../nibrs-plan/transfor
 import { fmt, fmtRate, periodWords, SRS_SOURCE } from "./deliver";
 import { stateName } from "./places";
 import { headerStates } from "../nibrs-plan/state-codes";
-import { answerSrsSeveral, type SrsPlace } from "./srs";
+import { answerSrs, answerSrsSeveral, type SrsPlace } from "./srs";
 import { titleCase } from "./titles";
 import { agencySubject, changeSentence, countSentence, rateChangeSentence, rateSentence, seriesTitle, titleTimeframe } from "./headline";
+import { explainTag } from "./explain";
 
 /** Where the Crime Index build is, and the years it holds. */
 export type HistoricalBuild = { root: string; release: string; firstYear: number; lastYear: number; clearanceFirstYear: number };
@@ -92,6 +93,8 @@ export type HistoricalQuestion = {
    */
   beside?: SrsPlace[];
   shown?: string[];
+  /** A clearance question that also asked a state or region (answerBeside): the note that they are not available. */
+  unavailableParts?: boolean;
   /** A state's agencies listed by population (population.ts, item 11b): the state, how many, the largest few. */
   list?: { state: string; count: number; top: { label: string; population: number }[] };
   /** A ranking of a state's city agencies (answerHistoricalRanking): the state, the direction and how many. */
@@ -120,6 +123,16 @@ const num = (v: unknown) => (v === null || v === undefined ? null : Number(v));
  * departments (MOSPD0000, KY0568000) being those cities. Used by every city ranking and "largest cities" set.
  */
 export const CITY_AS = { asCity: { FL0160000: "Jacksonville" } as Record<string, string>, drop: ["FL0160200", "MO0956800", "KY0560200"] };
+/**
+ * The agency series read for named agencies. Jacksonville (FL0160000, counted as the city by CITY_AS) takes the city
+ * police's figures (FL0160200) for 1960-2020, where the FBI published them for the city; the sheriff's office's own rows
+ * are used outside those years (1930-1959 and 2021 on), and its small 1960-1971 county figures are not (P196, 2026-12-04).
+ */
+export function agencyCrimeSeries(build: HistoricalBuild): string {
+  const f = `${build.root}/agency_crime.parquet`.replace(/'/g, "''");
+  return `(SELECT * REPLACE (CASE WHEN ori = 'FL0160200' THEN 'FL0160000' ELSE ori END AS ori) FROM read_parquet('${f}') `
+    + `WHERE NOT (ori = 'FL0160000' AND year BETWEEN 1960 AND 2020) AND NOT (ori = 'FL0160200' AND year NOT BETWEEN 1960 AND 2020))`;
+}
 /** SQL: a row is a city (Crime Index's type, or one of CITY_AS's), and not a dropped duplicate. */
 export function citySql(col = ""): string {
   const c = col ? `${col}.` : "";
@@ -133,7 +146,11 @@ export function cityNameSql(col = ""): string {
 
 const ucFirst = (s: string) => `${s[0].toUpperCase()}${s.slice(1)}`;
 /** The answer's lines: the title, the agencies named, then the rest. */
-const lines = (hq: HistoricalQuestion, title: string, ...rest: string[]) => [title, ...(hq.agencyLine ? [hq.agencyLine] : []), ...(hq.agencyNote ? [hq.agencyNote] : []), ...rest];
+/** Which agency Jacksonville's figures come from, by years (agencyCrimeSeries); said when the span reaches 1960-2020. */
+const jacksonvilleLine = (hq: HistoricalQuestion): string[] =>
+  hq.agencies.some((a) => a.ori === "FL0160000") && hq.from <= 2020 && hq.to >= 1960
+    ? ["Jacksonville's figures are the Jacksonville Sheriff's Office's for 1930 to 1959 and 2021 on, and the Jacksonville Police Department's for 1960 to 2020."] : [];
+const lines = (hq: HistoricalQuestion, title: string, ...rest: string[]) => [title, ...(hq.agencyLine ? [hq.agencyLine] : []), ...(hq.agencyNote ? [hq.agencyNote] : []), ...jacksonvilleLine(hq), ...rest];
 const placeOf = (a: HistoricalAgency): Meaning["places"][number] => ({ kind: "agency", name: a.name, ...(a.state ? { state: a.state } : {}) });
 
 export function answerHistorical(hq: HistoricalQuestion, build: HistoricalBuild, execute: (sql: string) => unknown[][]): HistoricalAnswer | HistoricalDecline {
@@ -186,13 +203,13 @@ export function answerHistorical(hq: HistoricalQuestion, build: HistoricalBuild,
       // Several agencies in one year: a row each.
       if (several && !hq.byYear && covered.length === 1) {
         const y = covered[0], period = { from: `${y}-01`, to: `${y}-12` };
-        return {
+        return explainTag("historical:answerHistorical.DELIVER_HISTORICAL", {
           kind: "historical", question: hq, period, meaning: meaningOf(period, ["agency"]),
           delivered: { table: { columns: [{ binding: { kind: "grouping", dimension: "geo.agency" }, header: "Agency" }, { binding: { kind: "statistic", as: "clearance_rate" }, header }],
             rows: hq.agencies.map((a) => [a.label, rateOf(a.ori, y)]) },
             text: lines(hq, seriesTitle(String(y), `${ucFirst(m.words)} Cleared (%)`, "Agency", where), ...notes, ...blanks([y]), SRS_SOURCE) },
           read: { table: "agency_clearances", column: col, release: build.release },
-        };
+        });
       }
       // By year: the series starts at its first year with a figure for any agency, as a crime series does.
       const firstFigure = covered.findIndex((y) => hq.agencies.some((a) => rateOf(a.ori, y) !== null));
@@ -202,12 +219,12 @@ export function answerHistorical(hq: HistoricalQuestion, build: HistoricalBuild,
       const period = { from: `${kept[0]}-01`, to: `${kept[kept.length - 1]}-12` };
       const columns: ResultTable["columns"] = [{ binding: { kind: "grouping", dimension: "time.year" }, header: "Year", ordered: true },
         ...hq.agencies.map((a, i) => ({ binding: { kind: "statistic" as const, as: several ? `clearance_rate.${i}` : "clearance_rate" }, header: several ? `${a.label}: ${m.words} cleared (%)` : header }))];
-      return {
+      return explainTag("historical:answerHistorical.DELIVER_HISTORICAL_2", {
         kind: "historical", question: hq, period, meaning: meaningOf(period, ["year", ...(several ? ["agency"] : [])]),
         delivered: { table: { columns, rows: kept.map((y) => [String(y), ...hq.agencies.map((a) => rateOf(a.ori, y))]) },
           text: lines(hq, seriesTitle(kept[0] === kept[kept.length - 1] ? String(kept[0]) : `${kept[0]} to ${kept[kept.length - 1]}`, `${ucFirst(m.words)} Cleared (%)`, "Year", where), ...startNote, ...notes, ...blanks(kept), SRS_SOURCE) },
         read: { table: "agency_clearances", column: col, release: build.release },
-      };
+      });
     }
     const y = covered[0], col = `${m.col}_cleared_rate`;
     const r = execute(`SELECT ${m.col}_cleared_rate, ${m.col}_cleared_total, ${m.col}_all_total FROM read_parquet(${q(`${build.root}/agency_clearances.parquet`)}) WHERE ori IN (${oris}) AND year = ${y}`)[0];
@@ -215,17 +232,17 @@ export function answerHistorical(hq: HistoricalQuestion, build: HistoricalBuild,
     if (rate === null) return { kind: "historical-decline", explanation: `Crime Index has no ${m.name} clearance rate for ${where} in ${y}: not available in this data.` };
     // The counts in a sentence of their own: the lead gives the percentage, the page shows these as a note.
     const counts = cleared !== null && all !== null ? ` That is ${fmt(cleared)} of ${fmt(all)} ${m.words}.` : "";
-    return {
+    return explainTag("historical:answerHistorical.DELIVER_HISTORICAL_3", {
       kind: "historical", question: hq, period: { from: `${y}-01`, to: `${y}-12` },
       meaning: { ...meaningBase, period: { from: `${y}-01`, to: `${y}-12` }, measures: [{ name: `${m.name} cleared`, unit: "offense" }], groupings: [], statistic: "rate", denominator: `${m.words}, per 100` },
       delivered: { table: { columns: [{ binding: { kind: "statistic", as: "clearance_rate" }, header: `${ucFirst(m.words)} cleared (%)` }], rows: [[rate]] },
         text: lines(hq, `${agencySubject(hq.agencies[0].label, hq.agencies[0].ori).text} cleared ${rate}% of its ${m.words} in ${y}${cleared !== null && all !== null ? `: ${fmt(cleared)} of ${fmt(all)}` : ""}.`, SRS_SOURCE) },
       read: { table: "agency_clearances", column: col, release: build.release },
-    };
+    });
   }
 
   const col = `${m.col}_${hq.statistic === "rate" ? "capita" : "total"}`;
-  const got = execute(`SELECT ori, year, ${m.col}_total, ${m.col}_capita, population FROM read_parquet(${q(`${build.root}/agency_crime.parquet`)}) `
+  const got = execute(`SELECT ori, year, ${m.col}_total, ${m.col}_capita, population FROM ${agencyCrimeSeries(build)} `
     + `WHERE ori IN (${oris}) AND year BETWEEN ${covered[0]} AND ${covered[covered.length - 1]} ORDER BY ori, year`);
   const cell = new Map(got.map((r) => [`${r[0]}|${r[1]}`, { total: num(r[2]), capita: num(r[3]), population: num(r[4]) }]));
   const value = (ori: string, y: number) => {
@@ -263,13 +280,13 @@ export function answerHistorical(hq: HistoricalQuestion, build: HistoricalBuild,
     if (several) return { kind: "historical-decline", explanation: "This isn't available: a change for more than one agency. Ask for one agency." };
     const [E, L] = [hq.comparison.earlier, hq.comparison.later];
     const ori = hq.agencies[0].ori;
-    const two = execute(`SELECT year, ${m.col}_total FROM read_parquet(${q(`${build.root}/agency_crime.parquet`)}) WHERE ori = ${q(ori)} AND year IN (${E}, ${L})`);
+    const two = execute(`SELECT year, ${m.col}_total FROM ${agencyCrimeSeries(build)} WHERE ori = ${q(ori)} AND year IN (${E}, ${L})`);
     const at = (y: number) => num(two.find((r) => Number(r[0]) === y)?.[1]);
     const e = at(E), l = at(L);
     if (e === null || l === null) return { kind: "historical-decline", explanation: `Crime Index has no ${m.words} for ${where} in ${e === null ? E : L}: not available in this data, so there is no change to give.` };
     const change = l - e, pct = e === 0 ? null : pct1(change, e);
     const signed = (n: number) => (n > 0 ? `+${fmt(n)}` : n < 0 ? `-${fmt(-n)}` : "0");
-    return {
+    return explainTag("historical:answerHistorical.DELIVER_HISTORICAL_4", {
       kind: "historical", question: hq, period: { from: `${E}-01`, to: `${L}-12` },
       meaning: { ...meaningBase, measures: [{ name: m.name, unit: m.unit }], period: { from: `${E}-01`, to: `${L}-12` }, groupings: [], statistic: "change" },
       delivered: { table: { columns: ["earlier", "later", "change", "pct_change"].map((k) => ({ binding: { kind: "statistic" as const, as: `x.${k}` }, header: k === "earlier" ? String(E) : k === "later" ? String(L) : k === "change" ? "Change" : "Percent change" })),
@@ -277,7 +294,7 @@ export function answerHistorical(hq: HistoricalQuestion, build: HistoricalBuild,
         text: lines(hq, changeSentence(agencySubject(hq.agencies[0].label, ori), m.words, fmt(e), fmt(l), String(E), String(L), signed(change), pct),
           ...(pct === null ? ["The percent change cannot be computed from a zero base."] : []), SRS_SOURCE) },
       read,
-    };
+    });
   }
 
   // A change in a rate: the two years' published rates (a blank one computed from the count and population, as in a series),
@@ -287,13 +304,13 @@ export function answerHistorical(hq: HistoricalQuestion, build: HistoricalBuild,
     if (several) return { kind: "historical-decline", explanation: "This isn't available: a change for more than one agency. Ask for one agency." };
     const [E, L] = [hq.comparison.earlier, hq.comparison.later];
     const ori = hq.agencies[0].ori;
-    const two = execute(`SELECT year, ${m.col}_total, ${m.col}_capita, population FROM read_parquet(${q(`${build.root}/agency_crime.parquet`)}) WHERE ori = ${q(ori)} AND year IN (${E}, ${L})`);
+    const two = execute(`SELECT year, ${m.col}_total, ${m.col}_capita, population FROM ${agencyCrimeSeries(build)} WHERE ori = ${q(ori)} AND year IN (${E}, ${L})`);
     const at = (y: number) => { const r = two.find((x) => Number(x[0]) === y); return r ? historicalRate(num(r[2]), num(r[1]), num(r[3])).rate : null; };
     const e = at(E), l = at(L);
     if (e === null || l === null) return { kind: "historical-decline", explanation: `Crime Index has no ${m.name} rate for ${where} in ${e === null ? E : L}: not available in this data, so there is no change to give.` };
     const change = Math.round((l - e) * 10) / 10, pct = e === 0 ? null : pct1(l - e, e);
     const signed = (n: number) => (n > 0 ? `+${fmtRate(n)}` : n < 0 ? `-${fmtRate(-n)}` : "0");
-    return {
+    return explainTag("historical:answerHistorical.DELIVER_HISTORICAL_5", {
       kind: "historical", question: hq, period: { from: `${E}-01`, to: `${L}-12` },
       meaning: { ...meaningBase, measures: [{ name: m.name, unit: m.unit }], period: { from: `${E}-01`, to: `${L}-12` }, groupings: [], statistic: "change", denominator: "the agency's population as published by Crime Index, per 100,000" },
       delivered: { table: { columns: ["earlier", "later", "change", "pct_change"].map((k) => ({ binding: { kind: "statistic" as const, as: `x.${k}` }, header: k === "earlier" ? `${E}, per 100,000` : k === "later" ? `${L}, per 100,000` : k === "change" ? "Change, per 100,000" : "Percent change" })),
@@ -301,7 +318,7 @@ export function answerHistorical(hq: HistoricalQuestion, build: HistoricalBuild,
         text: lines(hq, rateChangeSentence(agencySubject(hq.agencies[0].label, ori), m.name, fmtRate(e), fmtRate(l), String(E), String(L), signed(change), pct),
           ...(pct === null ? ["The percent change cannot be computed from a zero base."] : []), SRS_SOURCE) },
       read,
-    };
+    });
   }
 
   const period = { from: `${covered[0]}-01`, to: `${covered[covered.length - 1]}-12` };
@@ -313,12 +330,12 @@ export function answerHistorical(hq: HistoricalQuestion, build: HistoricalBuild,
     const columns: ResultTable["columns"] = [{ binding: { kind: "grouping", dimension: "geo.agency" }, header: "Agency" }, { binding: { kind: "statistic", as: "x" }, header }];
     const rows = hq.agencies.map((a) => [a.label, value(a.ori, y)]);
     const text = lines(hq, seriesTitle(String(y), hq.statistic === "rate" ? titleCase(`${m.name} rate`) : ucFirst(m.words), "Agency", where), ...notes, ...computedLine([y]), ...blankLine([y]), SRS_SOURCE);
-    return {
+    return explainTag("historical:answerHistorical.DELIVER_HISTORICAL_6", {
       kind: "historical", question: hq, period,
       meaning: { ...meaningBase, measures: [{ name: m.name, unit: m.unit }], period, groupings: ["agency"], statistic: hq.statistic === "rate" ? "rate" : "count", ...rateMeaning },
       delivered: { table: { columns, rows }, text },
       read,
-    };
+    });
   }
   if (hq.byYear || covered.length > 1 || several) {
     // A series starts at its first year with a figure (coordinator 2026-11-02: "Memphis murders since 1930" has none for
@@ -335,23 +352,23 @@ export function answerHistorical(hq: HistoricalQuestion, build: HistoricalBuild,
     const rows = kept.map((y) => [String(y), ...hq.agencies.map((a) => value(a.ori, y))]);
     const text = lines(hq, seriesTitle(kept[0] === kept[kept.length - 1] ? String(kept[0]) : `${kept[0]} to ${kept[kept.length - 1]}`, hq.statistic === "rate" ? titleCase(`${m.name} rate`) : ucFirst(m.words), "Year", where),
       ...startNote, ...notes, ...computedLine(kept), ...blankLine(kept), SRS_SOURCE);
-    return {
+    return explainTag("historical:answerHistorical.DELIVER_HISTORICAL_7", {
       kind: "historical", question: hq, period,
       meaning: { ...meaningBase, measures: [{ name: m.name, unit: m.unit }], period, groupings: ["year", ...(several ? ["agency"] : [])], statistic: hq.statistic === "rate" ? "rate" : "count", ...rateMeaning },
       delivered: { table: { columns, rows }, text },
       read,
-    };
+    });
   }
   const y = covered[0], v = value(hq.agencies[0].ori, y);
   if (v === null) return { kind: "historical-decline", explanation: `Crime Index has no ${hq.statistic === "rate" ? `${m.name} rate` : m.words} for ${where} in ${y}: not available in this data.` };
   const who = agencySubject(hq.agencies[0].label, hq.agencies[0].ori);
   const text = lines(hq, hq.statistic === "rate" ? rateSentence(who, m.name, String(y), shown(v)) : countSentence(who, fmt(v), m.words, String(y)), ...notes, ...computedLine([y]), SRS_SOURCE);
-  return {
+  return explainTag("historical:answerHistorical.DELIVER_HISTORICAL_8", {
     kind: "historical", question: hq, period,
     meaning: { ...meaningBase, measures: [{ name: m.name, unit: m.unit }], period, groupings: [], statistic: hq.statistic === "rate" ? "rate" : "count", ...rateMeaning },
     delivered: { table: { columns: [{ binding: { kind: "statistic", as: "x" }, header }], rows: [[v]] }, text },
     read,
-  };
+  });
 }
 
 /** One place of a mixed question, in the order asked: an agency (the Crime Index build) or a state or the nation (the historical file). */
@@ -368,14 +385,19 @@ const besideName = (p: SrsPlace) => (p.kind === "national" ? "United States" : s
 export function answerBeside(hq: HistoricalQuestion, places: BesidePlace[], build: HistoricalBuild, execute: (sql: string) => unknown[][]): HistoricalAnswer | HistoricalDecline {
   const m = HISTORICAL_MEASURE[hq.measure];
   if (!m) return { kind: "historical-decline", explanation: "Historical has violent and property crime and the seven Part I offenses only." };
-  if (hq.comparison || hq.statistic === "clearance_rate")
-    return { kind: "historical-decline", explanation: `This isn't available: ${hq.comparison ? "a change" : "a clearance rate"} for an agency beside a state or the nation. Ask for one place.` };
+  const clearance = hq.statistic === "clearance_rate";
   const agencies = places.flatMap((p) => ("agency" in p ? [p.agency] : []));
   const geos = places.flatMap((p) => ("geo" in p ? [p.geo] : []));
+  // Jeff 2026-12-06: an agency's clearance rate beside the national rate. The nation only: no state publishes a clearance
+  // series here, and a change in a clearance rate is not computed.
+  if (hq.comparison || (clearance && (!agencies.length || geos.length !== 1 || geos[0].kind !== "national")))
+    return { kind: "historical-decline", explanation: `This isn't available: ${hq.comparison ? "a change" : "a clearance rate"} for an agency beside ${clearance && !hq.comparison ? "anything but the nation" : "a state or the nation"}. Ask for one place.` };
   // Each side by year, then joined: the series starts at the first year any place has a figure.
   const a = answerHistorical({ ...hq, agencies, byYear: true }, build, execute);
   if (a.kind !== "historical") return a;
-  const g = answerSrsSeveral({ measure: hq.measure, from: hq.from, to: hq.to, byYear: true, statistic: hq.statistic, comparison: null }, geos);
+  const g = clearance
+    ? answerSrs({ measure: hq.measure, place: geos[0], from: hq.from, to: hq.to, byYear: true, statistic: "clearance_rate", comparison: null })
+    : answerSrsSeveral({ measure: hq.measure, from: hq.from, to: hq.to, byYear: true, statistic: hq.statistic, comparison: null }, geos);
   if (g.kind !== "srs") return { kind: "historical-decline", explanation: g.explanation };
   const agencyYears = a.delivered.table.rows.map((r) => String(r[0]));
   const years = [...new Set([...agencyYears, ...g.delivered.table.rows.map((r) => String(r[0]))])].sort();
@@ -389,8 +411,8 @@ export function answerBeside(hq: HistoricalQuestion, places: BesidePlace[], buil
   const joined = said.length > 2 ? `${said.slice(0, -1).join(", ")} and ${said[said.length - 1]}` : said.join(" and ");
   const where = `${joined[0].toUpperCase()}${joined.slice(1)}`;
   const rate = hq.statistic === "rate";
-  const words = `${m.words}${rate ? " per 100,000" : ""}`;
-  const header = `${ucFirst(m.words)}${rate ? " per 100,000" : ""}`;
+  const words = clearance ? `${m.words} cleared (%)` : `${m.words}${rate ? " per 100,000" : ""}`;
+  const header = clearance ? `${ucFirst(m.words)} cleared (%)` : `${ucFirst(m.words)}${rate ? " per 100,000" : ""}`;
   // Years before an agency's first figure that a state or the nation has: the agency's own start and blank lines
   // (which describe its years only) give way to blank lines over the years shown.
   const earlier = years[0] !== agencyYears[0];
@@ -400,7 +422,7 @@ export function answerBeside(hq: HistoricalQuestion, places: BesidePlace[], buil
     const w = sp.map(([x, y]) => (x === y ? String(x) : `${x} to ${y}`));
     return sp.length === 1 && sp[0][0] !== sp[0][1] ? `from ${w[0]}` : `in ${w.length > 1 ? `${w.slice(0, -1).join(", ")} and ${w[w.length - 1]}` : w[0]}`;
   };
-  const what = hq.statistic === "rate" ? `${m.name} rate` : `${m.name} figure`;
+  const what = clearance ? `${m.name} clearance rate` : hq.statistic === "rate" ? `${m.name} rate` : `${m.name} figure`;
   const blanks = !earlier ? [] : agencies.flatMap((ag) => {
     const miss = years.filter((y) => value({ agency: ag }, y) === null).map(Number);
     return miss.length ? [`Crime Index has no ${what}${miss.length > 1 ? "s" : ""} for ${ag.label} ${spanWords(spans(miss))}, shown blank.`] : [];
@@ -411,6 +433,13 @@ export function answerBeside(hq: HistoricalQuestion, places: BesidePlace[], buil
   // The rates' common denominator; where Crime Index publishes no rate, its own line says the rate is computed
   // (Codex beside review 01.3: never "as published" over a computed rate).
   const rateNote = rate ? ["Each rate is per 100,000 of that place's own population."] : [];
+  // Clearance: the percentage note, the parts not shown when the question also asked for them (Jeff 2026-12-06), and the
+  // over-100% line only when a value shown exceeds 100 (a year's clearances can be for earlier years' offenses).
+  const clearanceNotes = !clearance ? [] : [
+    "Each figure is the percentage of that place's offenses cleared in the year.",
+    ...(hq.unavailableParts ? ["State and regional clearance rates aren't available."] : []),
+    ...(years.some((y) => places.some((p) => (value(p, y) ?? 0) > 100)) ? ["A clearance rate can exceed 100%, because the clearances counted in a year can be for offenses reported in earlier years."] : []),
+  ];
   const period = { from: `${years[0]}-01`, to: `${years[years.length - 1]}-12` };
   const oneYear = !hq.byYear && years.length === 1;
   const columns: ResultTable["columns"] = oneYear
@@ -422,14 +451,14 @@ export function answerBeside(hq: HistoricalQuestion, places: BesidePlace[], buil
   const title = oneYear ? seriesTitle(String(years[0]), words, "Place", titleWhere) : seriesTitle(periodWords(period.from, period.to), words, "Year", titleWhere);
   const placeMeaning = (p: BesidePlace): Meaning["places"][number] => ("agency" in p ? placeOf(p.agency)
     : p.geo.kind === "national" ? { kind: "national", name: "United States" } : { kind: "state", name: stateName(p.geo.code), state: p.geo.code });
-  return {
+  return explainTag("historical:answerBeside.DELIVER_HISTORICAL", {
     kind: "historical", question: { ...hq, agencies, beside: geos, shown: names }, period,
-    meaning: { source: "historical", places: places.map(placeMeaning), filters: [], measures: [{ name: m.name, unit: m.unit }], period,
-      groupings: oneYear ? ["place"] : ["year", "place"], statistic: rate ? "rate" : "count",
-      ...(rate ? { denominator: "each place's population as published by Crime Index, per 100,000" } : {}) },
-    delivered: { table: { columns, rows }, text: [title, ...rest, ...rateNote, SRS_SOURCE] },
+    meaning: { source: "historical", places: places.map(placeMeaning), filters: [], measures: [{ name: clearance ? `${m.name} cleared` : m.name, unit: clearance ? "offense" : m.unit }], period,
+      groupings: oneYear ? ["place"] : ["year", "place"], statistic: rate || clearance ? "rate" : "count",
+      ...(clearance ? { denominator: `${m.words}, per 100` } : rate ? { denominator: "each place's population as published by Crime Index, per 100,000" } : {}) },
+    delivered: { table: { columns, rows }, text: [title, ...rest, ...rateNote, ...clearanceNotes, SRS_SOURCE] },
     read: { ...a.read, table: "agency_crime + historical_crime_states_nation_1960-2025.csv" },
-  };
+  });
 }
 
 /**
@@ -477,7 +506,7 @@ export function answerHistoricalRanking(rq: HistoricalRankingQuestion, build: Hi
   const got = states
     ? execute(`SELECT state, name, population, ${m.col}_total, ${m.col}_capita, state FROM read_parquet(${q(`${build.root}/state_crime.parquet`)}) `
       + `WHERE year = ${rq.year} AND state <> 'DC' ORDER BY state`)
-    : execute(`SELECT ori, ${cities ? cityNameSql() : "name"}, population, ${m.col}_total, ${m.col}_capita, state FROM read_parquet(${q(`${build.root}/agency_crime.parquet`)}) `
+    : execute(`SELECT ori, ${cities ? cityNameSql() : "name"}, population, ${m.col}_total, ${m.col}_capita, state FROM ${agencyCrimeSeries(build)} `
       + `WHERE ${national ? (rq.region ? `state IN (${rq.region.states.map(q).join(", ")}) AND ` : "") : `state = ${q(rq.state)} AND `}${cities ? `${citySql()} AND ` : counties ? `type = 'county' AND ori NOT IN (${[...CITY_AS.drop, ...Object.keys(CITY_AS.asCity)].map(q).join(", ")}) AND ` : `ori NOT IN (${CITY_AS.drop.map(q).join(", ")}) AND `}year = ${rq.year}${floorSql} ORDER BY ori`);
   const entries = got.map((r) => {
     const total = num(r[3]), capita = num(r[4]), population = num(r[2]);
@@ -486,7 +515,7 @@ export function answerHistoricalRanking(rq: HistoricalRankingQuestion, build: Hi
     const name = national && !states ? `${String(r[1])}, ${String(r[5])}` : String(r[1]);
     return { ori: String(r[0]), name, state: national ? String(r[5]) : rq.state, population, value: v.rate, computed: v.computed, known: v.rate !== null };
   });
-  const where = rq.region ? ucFirst(rq.region.name) : national ? "United States" : stateName(rq.state);
+  const where = rq.region ? ucFirst(rq.region.name.replace(/^the /, "")) : national ? "United States" : stateName(rq.state);
   const floor = rq.minPopulation && !states ? (rq.floorOver ? ` with a population over ${fmt(rq.minPopulation - 1)}` : ` with a population of ${fmt(rq.minPopulation)} or more`) : "";
   const figure = rate ? `${m.name} rate` : `${m.name} figure`;
   const unit = states ? "states" : cities ? "city agencies" : counties ? "county agencies" : "agencies";
@@ -554,7 +583,7 @@ export function answerHistoricalRanking(rq: HistoricalRankingQuestion, build: Hi
     text[1] = `The ${ranked.length} ${unitPlural} with the ${most} ${rate ? `${m.name} rates` : m.words} are shown, with ${andList(extra.map((e) => (rate ? `${e.m.name} rate` : e.m.words)))} beside it.`;
   }
   const agencies = ranked.map((a) => ({ ori: a.ori, label: a.name, name: a.name, state: a.state }));
-  return {
+  return explainTag("historical:answerHistoricalRanking.DELIVER_HISTORICAL", {
     kind: "historical", period,
     question: { measure: rq.measure, agencies, from: rq.year, to: rq.year, byYear: false, statistic: rq.statistic, comparison: null,
       ranking: { state: rq.state, direction: rq.direction, limit: rq.limit, minPopulation: rq.minPopulation } },
@@ -565,7 +594,7 @@ export function answerHistoricalRanking(rq: HistoricalRankingQuestion, build: Hi
       ...(rate ? { denominator: `the ${states ? "state" : "agency"}'s population as published by Crime Index, per 100,000` } : {}) },
     delivered: { table: { columns: tableColumns, rows: tableRows }, text },
     read: { table: "agency_crime", column: `${m.col}_${rate ? "capita" : "total"}`, release: build.release },
-  };
+  });
 }
 
 /**
@@ -593,7 +622,7 @@ export function answerHistoricalStatesByYear(rq: HistoricalStatesByYearQuestion,
   text.push(SRS_SOURCE);
   const period = { from: `${from}-01`, to: `${to}-12` };
   const header = `${ucFirst(m.words)}${rate ? " per 100,000" : ""}`;
-  return {
+  return explainTag("historical:answerHistoricalStatesByYear.DELIVER_HISTORICAL", {
     kind: "historical", period,
     question: { measure: rq.measure, agencies: [], from, to, byYear: true, statistic: rq.statistic, comparison: null },
     meaning: { source: "historical", places: [{ kind: "national", name: "United States" }], filters: ["states (not the District of Columbia)"],
@@ -602,7 +631,7 @@ export function answerHistoricalStatesByYear(rq: HistoricalStatesByYearQuestion,
     delivered: { table: { columns: [{ binding: { kind: "grouping", dimension: "geo.state" }, header: "State" }, { binding: { kind: "grouping", dimension: "time.year" }, header: "Year" },
       { binding: { kind: "statistic", as: "x" }, header }], rows }, text },
     read: { table: "state_crime", column: `${m.col}_${rate ? "capita" : "total"}`, release: build.release },
-  };
+  });
 }
 
 /**
@@ -662,7 +691,7 @@ export function answerHistoricalSet(sq: HistoricalSetQuestion, build: Historical
     ...(years.length > 1 ? [{ binding: { kind: "grouping" as const, dimension: "time.year" }, header: "Year" }] : []),
     { binding: { kind: "statistic" as const, as: "x" }, header }];
   const agencies = set.map((c) => ({ ori: String(c[0]), label: label(c), name: String(c[1]), state: String(c[2]) }));
-  return {
+  return explainTag("historical:answerHistoricalSet.DELIVER_HISTORICAL", {
     kind: "historical", period,
     question: { measure: sq.measure, agencies, from: sq.from, to: sq.to, byYear: years.length > 1, statistic: sq.statistic, comparison: null },
     meaning: { source: "historical", places: [national ? { kind: "national", name: "United States" } : { kind: "state", name: where, state: sq.state }],
@@ -671,7 +700,7 @@ export function answerHistoricalSet(sq: HistoricalSetQuestion, build: Historical
       ...(rate ? { denominator: "the agency's population as published by Crime Index, per 100,000" } : {}) },
     delivered: { table: { columns, rows }, text },
     read: { table: "agency_crime", column: `${m.col}_${rate ? "capita" : "total"}`, release: build.release },
-  };
+  });
 }
 
 function ordinal(n: number): string {
@@ -705,13 +734,13 @@ export function answerHistoricalRegion(hq: HistoricalRegionQuestion, build: Hist
     // A rate needs every state's population (Codex rankings-B review 01.4).
     return rate ? (pop && pop > 0 && Number(r[5]) === states.length ? Math.round((total * 1e6) / pop) / 10 : null) : total;
   };
-  const name = ucFirst(hq.region.name);
+  const name = ucFirst(hq.region.name.replace(/^the /, ""));
   const what = rate ? `${m.words} per 100,000` : m.words;
   const span = hq.from === hq.to ? `${hq.from}` : `${hq.from} through ${hq.to}`;
   let rows: (string | number | null)[][];
   if (hq.byYear || hq.from !== hq.to) rows = years.map((y) => [String(y), value(y)]);
   else rows = [[value(hq.from)]];
-  const text = [hq.byYear || hq.from !== hq.to ? `${span} ${titleCase(rate ? `${m.name} rate` : m.words)} by Year, ${name}` : `${name} had ${what} ${span}.`,
+  const text = [hq.byYear || hq.from !== hq.to ? `${titleCase(rate ? `${m.name} rate` : m.words)} by Year, ${name}` : `${name} had ${what} ${span}.`,
     `The region's states summed from Crime Index's state totals${rate ? "; the rate is per 100,000 of their summed population" : ""}.`];
   if (hq.region.states.includes("DC")) text.push("The District of Columbia isn't in the state totals, so it isn't included.");
   if (rows.some((r) => r[r.length - 1] === null)) text.push("A blank year is one in which a state of the region has no figure.");
@@ -719,7 +748,7 @@ export function answerHistoricalRegion(hq: HistoricalRegionQuestion, build: Hist
   const period = { from: `${hq.from}-01`, to: `${hq.to}-12` };
   const header = `${ucFirst(m.words)}${rate ? " per 100,000" : ""}`;
   const columns = [...(rows[0].length > 1 ? [{ binding: { kind: "grouping" as const, dimension: "time.year" }, header: "Year" }] : []), { binding: { kind: "statistic" as const, as: "x" }, header }];
-  return {
+  return explainTag("historical:answerHistoricalRegion.DELIVER_HISTORICAL", {
     kind: "historical", period,
     question: { measure: hq.measure, agencies: [], from: hq.from, to: hq.to, byYear: rows[0].length > 1, statistic: hq.statistic, comparison: null },
     meaning: { source: "historical", places: [{ kind: "national", name }], filters: [`the states of ${hq.region.name}`], measures: [{ name: m.name, unit: m.unit }], period,
@@ -727,7 +756,7 @@ export function answerHistoricalRegion(hq: HistoricalRegionQuestion, build: Hist
       ...(rate ? { denominator: "the states' summed populations as published by Crime Index, per 100,000" } : {}) },
     delivered: { table: { columns, rows }, text },
     read: { table: "state_crime", column: `${m.col}_total`, release: build.release },
-  };
+  });
 }
 
 /**
@@ -797,14 +826,14 @@ export function answerCountywide(cq: CountywideQuestion, build: HistoricalBuild,
   const period = { from: `${cq.from}-01`, to: `${cq.to}-12` };
   const header = `${ucFirst(m.words)}${rate ? " per 100,000" : ""}`;
   const columns = [...(multi ? [{ binding: { kind: "grouping" as const, dimension: "time.year" }, header: "Year" }] : []), { binding: { kind: "statistic" as const, as: "x" }, header }];
-  return {
+  return explainTag("historical:answerCountywide.DELIVER_HISTORICAL", {
     kind: "historical", period,
     question: { measure: cq.measure, agencies: [], from: cq.from, to: cq.to, byYear: multi, statistic: cq.statistic, comparison: null, countywide: { members: [...members.values()] } },
     meaning: { source: "historical", places: [{ kind: "county", name: where, state: cq.state }], filters: ["every reporting agency in the county (P70)"], measures: [{ name: m.name, unit: m.unit }], period,
       groupings: multi ? ["year"] : [], statistic: rate ? "rate" : "count", ...(rate ? { denominator: "the reporting agencies' summed populations, per 100,000" } : {}) } as unknown as HistoricalAnswer["meaning"],
     delivered: { table: { columns, rows }, text },
     read: { table: "agency_crime + agency_fips_county", column: `${m.col}_total`, release: build.release },
-  };
+  });
 }
 
 /**
@@ -859,7 +888,7 @@ export function answerHistoricalPosition(pq: PositionQuestion, build: Historical
   text.push(SRS_SOURCE);
   const header = `${ucFirst(m.words)}${rate ? " per 100,000" : ""}`;
   const period = { from: `${pq.year}-01`, to: `${pq.year}-12` };
-  return {
+  return explainTag("historical:answerHistoricalPosition.DELIVER_HISTORICAL", {
     kind: "historical", period,
     question: { measure: pq.measure, agencies: [], from: pq.year, to: pq.year, byYear: false, statistic: pq.statistic, comparison: null },
     meaning: { source: "historical", places: [pq.scope === "size" ? { kind: "national", name: "United States" } : { kind: "state", name: stateName(pq.state), state: pq.state }],
@@ -868,5 +897,5 @@ export function answerHistoricalPosition(pq: PositionQuestion, build: Historical
     delivered: { table: { columns: [{ binding: { kind: "statistic", as: "place" }, header: "Place" }, { binding: { kind: "grouping", dimension: "geo.agency" }, header: "City" },
       { binding: { kind: "statistic", as: "x" }, header }], rows: near.map(({ e, i }) => [place(i), e.name, e.value]) } as unknown as ResultTable, text },
     read: { table: "agency_crime", column: `${m.col}_${rate ? "capita" : "total"}`, release: build.release },
-  };
+  });
 }

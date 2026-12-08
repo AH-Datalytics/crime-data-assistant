@@ -17,6 +17,7 @@ import { fmt, periodWords, SRS_SOURCE } from "./deliver";
 import { stateName } from "./places";
 import { changeSentence, countSentence, nationSubject, rateChangeSentence, rateSentence, seriesTitle, stateSubject } from "./headline";
 import { titleCase } from "./titles";
+import { explainTag } from "./explain";
 
 // From the working directory (the repository root): a Next bundle has no source __dirname.
 const DIR = path.join(process.cwd(), "scripts/fixtures/nibrs-shadow/crimeindex");
@@ -105,25 +106,25 @@ export function answerSrs(q: SrsQuestion): SrsAnswer | SrsDecline {
       // The years before and after the file named apart (Codex clearance review 01.2).
       const outsideWords = [outside.filter((y) => y < SRS_YEARS.first), outside.filter((y) => y > SRS_YEARS.last)].filter((ys) => ys.length).map((ys) => yearsWords(ys[0], ys[ys.length - 1])).join(" and ");
       const outsideLine = outside.length ? [`${span}; ${outsideWords} ${outside.length > 1 ? "are" : "is"} outside them.`] : [];
-      return {
+      return explainTag("srs:answerSrs.DELIVER_SRS", {
         kind: "srs", question: q, period,
         meaning: { source: "historical", places: [placeOf(q.place)], period, measures: [{ name: `${m.name} cleared`, unit: "offense" }], filters: [], groupings: ["year"], statistic: "rate", denominator: `${m.words}, per 100` },
         delivered: { table: { columns: [{ binding: { kind: "grouping", dimension: "time.year" }, header: "Year", ordered: true }, { binding: { kind: "statistic", as: "clearance_rate" }, header: `${m.words[0].toUpperCase()}${m.words.slice(1)} cleared (%)` }],
           rows: rows.map((r) => [String(r.y), rate(r.row)]) },
           text: [seriesTitle(periodWords(period.from, period.to), `${m.words[0].toUpperCase()}${m.words.slice(1)} Cleared (%)`, "Year", where), ...outsideLine, ...(q.notes ?? []), ...missLine, SRS_SOURCE] },
         read: { file: "historical_clearances_states_nation_1960-2025.csv", column: col, uids: rows.flatMap((r) => (r.row ? [r.row.uid] : [])) },
-      };
+      });
     }
     const y = covered[0], col = `${m.col}_cleared_rate`, row = rowFor(clearances(), q.place, y);
     const v = row?.[col] ? Number(row[col]) : null;
     if (v === null) return { kind: "srs-decline", explanation: `The data has no national ${m.name} clearance rate for ${y}.` };
-    return {
+    return explainTag("srs:answerSrs.DELIVER_SRS_2", {
       kind: "srs", question: q, period: { from: `${y}-01`, to: `${y}-12` },
       meaning: { source: "historical", places: [placeOf(q.place)], period: { from: `${y}-01`, to: `${y}-12` }, measures: [{ name: `${m.name} cleared`, unit: "offense" }], filters: [], groupings: [], statistic: "rate", denominator: `${m.words}, per 100` },
       delivered: { table: { columns: [{ binding: { kind: "statistic", as: "clearance_rate" }, header: `${m.words[0].toUpperCase()}${m.words.slice(1)} cleared (%)` }], rows: [[v]] },
         text: [`${(q.place.kind === "national" ? nationSubject : stateSubject(where)).text} cleared ${v}% of its ${m.words} in ${y}.`, SRS_SOURCE] },
       read: { file: "historical_clearances_states_nation_1960-2025.csv", column: col, uids: [row!.uid] },
-    };
+    });
   }
 
   const col = `${m.col}_${q.statistic === "rate" ? "capita" : "total"}`;
@@ -149,35 +150,35 @@ export function answerSrs(q: SrsQuestion): SrsAnswer | SrsDecline {
     const who = q.place.kind === "national" ? nationSubject : stateSubject(where);
     const text = [rate ? rateChangeSentence(who, m.name, shown(e), shown(l), String(E), String(L), signed(change), pct) : changeSentence(who, m.words, shown(e), shown(l), String(E), String(L), signed(change), pct),
       ...(pct === null ? ["The percent change cannot be computed from a zero base."] : []), SRS_SOURCE];
-    return {
+    return explainTag("srs:answerSrs.DELIVER_SRS_3", {
       kind: "srs", question: q, period: { from: `${E}-01`, to: `${L}-12` },
       meaning: { ...meaningBase, period: { from: `${E}-01`, to: `${L}-12` }, groupings: [], statistic: "change", ...(rate ? { denominator: "the state's population, per 100,000" } : {}) },
       delivered: { table: { columns: ["earlier", "later", "change", "pct_change"].map((k) => ({ binding: { kind: "statistic" as const, as: `x.${k}` }, header: k === "earlier" ? `${E}${rate ? ", per 100,000" : ""}` : k === "later" ? `${L}${rate ? ", per 100,000" : ""}` : k === "change" ? `Change${rate ? ", per 100,000" : ""}` : "Percent change" })),
         rows: [[e, l, change, pct]] }, text },
       read: { ...read, uids: [rowFor(crime(), q.place, E)!.uid, rowFor(crime(), q.place, L)!.uid] },
-    };
+    });
   }
 
   const period = { from: `${covered[0]}-01`, to: `${covered[covered.length - 1]}-12` };
   if (q.byYear || covered.length > 1) {
     const text = [seriesTitle(periodWords(period.from, period.to), q.statistic === "rate" ? titleCase(`${m.name} rate`) : `${m.words[0].toUpperCase()}${m.words.slice(1)}`, "Year", where), ...missingLine, SRS_SOURCE];
-    return {
+    return explainTag("srs:answerSrs.DELIVER_SRS_4", {
       kind: "srs", question: q, period,
       meaning: { ...meaningBase, period, groupings: ["year"], statistic: q.statistic === "rate" ? "rate" : "count", ...(q.statistic === "rate" ? { denominator: "the state's population, per 100,000" } : {}) },
       delivered: { table: { columns: [{ binding: { kind: "grouping", dimension: "time.year" }, header: "Year", ordered: true }, { binding: { kind: "statistic", as: "x" }, header }], rows: rows.map((r) => [String(r.y), value(r.row)]) }, text },
       read,
-    };
+    });
   }
   const v = value(rows[0].row);
   if (v === null) return { kind: "srs-decline", explanation: `The data has no ${m.words} for ${where} in ${covered[0]}.` };
   const who = q.place.kind === "national" ? nationSubject : stateSubject(where);
   const text = [q.statistic === "rate" ? rateSentence(who, m.name, String(covered[0]), String(v)) : countSentence(who, fmt(v), m.words, String(covered[0])), ...missingLine, SRS_SOURCE];
-  return {
+  return explainTag("srs:answerSrs.DELIVER_SRS_5", {
     kind: "srs", question: q, period,
     meaning: { ...meaningBase, period, groupings: [], statistic: q.statistic === "rate" ? "rate" : "count", ...(q.statistic === "rate" ? { denominator: "the state's population, per 100,000" } : {}) },
     delivered: { table: { columns: [{ binding: { kind: "statistic", as: "x" }, header }], rows: [[v]] }, text },
     read,
-  };
+  });
 }
 
 /**
@@ -200,7 +201,7 @@ export function answerSrsPeak(measure: string, source: Row[] = crime()): SrsAnsw
   const n0 = count(won[0].row!);
   const sentence = `The national ${m.name} rate was highest in ${when}, at ${top} per 100,000${yearsList.length === 1 && n0 !== null ? `, with ${fmt(n0)} ${m.words}` : ""}.`;
   const cap = `${m.words[0].toUpperCase()}${m.words.slice(1)}`;
-  return {
+  return explainTag("srs:answerSrsPeak.DELIVER_SRS", {
     kind: "srs", period,
     question: { measure, place, from: years[0].y, to: years[years.length - 1].y, byYear: false, statistic: "rate", comparison: null },
     meaning: { source: "historical", places: [placeOf(place)], period, measures: [{ name: m.name, unit: m.unit }], filters: [], groupings: ["year"], statistic: "rate", denominator: "the national population, per 100,000" },
@@ -210,7 +211,47 @@ export function answerSrsPeak(measure: string, source: Row[] = crime()): SrsAnsw
       text: [`United States ${titleCase(`${m.name} rate`)}, Peak Year`, sentence, `Compared over the published national series, ${years[0].y} through ${years[years.length - 1].y}; a year with no published rate is not counted.`, SRS_SOURCE],
     },
     read: { file: "historical_crime_states_nation_1960-2025.csv", column: rateCol, uids: won.map((r) => r.row!.uid) },
-  };
+  });
+}
+
+/**
+ * "For how many consecutive years has violent crime declined?" (nation, Jeff 2026-12-03): the run of year-over-year drops in the
+ * published national rate, counted back from the latest year in the data. A year with no published rate ends the run.
+ * `notAvailable` names a year the person asked to include that the yearly data does not reach (it says so).
+ */
+export function answerSrsStreak(measure: string, notAvailable: number | null, source: Row[] = crime()): SrsAnswer | SrsDecline {
+  const m = SRS_MEASURE[measure];
+  const place: SrsPlace = { kind: "national" };
+  const rateCol = `${m.col}_capita`, totalCol = `${m.col}_total`;
+  const rate = (y: number) => { const r = rowFor(source, place, y); return r && r[rateCol] !== "" && Number.isFinite(Number(r[rateCol])) ? Number(r[rateCol]) : null; };
+  const last = SRS_YEARS.last;
+  if (rate(last) === null) return { kind: "srs-decline", explanation: `The data has no national ${m.name} rate for ${last}.` };
+  let first = last;
+  while (first - 1 >= SRS_YEARS.first) {
+    const a = rate(first - 1), b = rate(first);
+    if (a === null || b === null || !(b < a)) break;
+    first -= 1;
+  }
+  const drops = last - first; // year-over-year declines in the run; `first` is the base year the first drop is measured from
+  const shown = range(drops === 0 && first - 1 >= SRS_YEARS.first ? first - 1 : first, last);
+  const cap = `${m.words[0].toUpperCase()}${m.words.slice(1)}`;
+  const count = (y: number) => { const r = rowFor(source, place, y); return r && r[totalCol] !== "" ? Number(r[totalCol]) : null; };
+  const period = { from: `${shown[0]}-01`, to: `${last}-12` };
+  const sentence = drops === 0
+    ? `The national ${m.name} rate did not decline in ${last}: it was ${rate(last)} per 100,000, against ${rate(last - 1)} in ${last - 1}.`
+    : `The national ${m.name} rate has declined for ${drops} consecutive ${drops === 1 ? `year, ${last}` : `years, ${first + 1} to ${last}`}. The base year is ${first}.`;
+  const notice = notAvailable !== null && notAvailable > last ? [`${notAvailable} is not available: the yearly data ends in ${last}, so ${notAvailable} is not counted.`] : [];
+  return explainTag("srs:answerSrsStreak.DELIVER_SRS", {
+    kind: "srs", period,
+    question: { measure, place, from: shown[0], to: last, byYear: true, statistic: "rate", comparison: null },
+    meaning: { source: "historical", places: [placeOf(place)], period, measures: [{ name: m.name, unit: m.unit }], filters: [], groupings: ["year"], statistic: "rate", denominator: "the national population, per 100,000" },
+    delivered: {
+      table: { columns: [{ binding: { kind: "grouping", dimension: "time.year" }, header: "Year", ordered: true }, { binding: { kind: "statistic", as: "x" }, header: `${cap} per 100,000` }, { binding: { kind: "statistic", as: "count" }, header: cap }],
+        rows: shown.map((y) => [String(y), rate(y), count(y)]) },
+      text: [`United States ${titleCase(`${m.name} rate`)}, Consecutive Years Declined`, sentence, ...notice, `A year counts when its published national rate is below the year before it, counted back from ${last}.`, SRS_SOURCE],
+    },
+    read: { file: "historical_crime_states_nation_1960-2025.csv", column: rateCol, uids: shown.flatMap((y) => { const r = rowFor(source, place, y); return r ? [r.uid] : []; }) },
+  });
 }
 
 /**
@@ -238,13 +279,13 @@ export function answerSrsSeveral(q: Omit<SrsQuestion, "place">, places: SrsPlace
   const missingLine = [...(outside.length ? [`${span}; ${yearsWords(outside[0], outside[outside.length - 1])} ${outside.length > 1 ? "are" : "is"} outside them.`] : []), ...(q.notes ?? [])];
   const what = q.statistic === "rate" ? titleCase(`${m.name} rate`) : `${m.words[0].toUpperCase()}${m.words.slice(1)}`;
   const text = [covered.length > 1 ? seriesTitle(periodWords(period.from, period.to), what, "Year", where) : seriesTitle(String(covered[0]), what, "Place", where), ...missingLine, SRS_SOURCE];
-  return {
+  return explainTag("srs:answerSrsSeveral.DELIVER_SRS", {
     kind: "srs", question: { ...q, place: places[0], places }, period,
     meaning: { source: "historical", places: places.map(placeOf), measures: [{ name: m.name, unit: m.unit }], filters: [], period, groupings: ["year"],
       statistic: q.statistic === "rate" ? "rate" : "count", ...(q.statistic === "rate" ? { denominator: "the state's population, per 100,000" } : {}) },
     delivered: { table: { columns, rows }, text },
     read: { file: "historical_crime_states_nation_1960-2025.csv", column: col, uids: places.flatMap((p) => covered.flatMap((y) => { const r = rowFor(crime(), p, y); return r ? [r.uid] : []; })) },
-  };
+  });
 }
 
 /** The Crime Index population of a state or the nation for a year (coverage's denominator, P61's note); null when absent. */

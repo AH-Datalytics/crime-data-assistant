@@ -3,10 +3,10 @@
   "topic": "Already decided",
   "decision needed": "None: already decided",
   "situation (example wording)": "\"show me juvenile crime trend 2005 to 2025\"",
-  "what the app does today": "The question asked whether juvenile victims or juvenile offenders were meant.",
-  "proposed behavior": "A juvenile crime trend with no place, victims, offenders or arrests named is read as United States juvenile (under 18) arrests per year, with the note \"Arrests do not equal crimes.\" and no sentence about the trend going up or down. Years before NIBRS starts get the P285 note.",
-  "exact default or choices offered": "None.",
-  "why": "Jeff 2026-11-24 (through the coordinator).",
-  "status": "Decided 2026-11-24 (Jeff, through the coordinator)",
-  "test cases": "scripts/test-nibrs-shadow-open-ended.ts (P293); QL-hist-babc70b9e2."
+  "what the app does today": "Asks \"Victim or offender?\" like \"Juvenile crime data\", then answers the United States for the pick.",
+  "proposed behavior": "Retired 2026-12-05. A juvenile crime trend with no place is no longer read as United States juvenile arrests per year, and the note \"Arrests do not equal crimes.\" is no longer added. With or without a place it asks \"Victim or offender?\". A place named before the words (\"Portland, Oregon juvenile crime trend\") also asks.",
+  "exact default or choices offered": "Offender, Victim.",
+  "why": "Jeff 2026-12-05 (through the coordinator) retired the 2026-11-24 ruling.",
+  "status": "Retired 2026-12-05 (Jeff, through the coordinator); replaces the 2026-11-24 decision",
+  "test cases": "scripts/test-nibrs-shadow-open-ended.ts (P293); scripts/test-nibrs-shadow.ts; QL-ct-19b1ad4205, QL-nibrs-19b1ad4205, QL-hist-babc70b9e2, QL-nibrs-babc70b9e2."
 }

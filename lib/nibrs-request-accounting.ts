@@ -62,7 +62,7 @@ const DAILY = notRecorded("daily figures in its summary tables; monthly and year
 // Option 3 batch 1 (P159): the established NIBRS shooting limitation and its proxy offer (lib/guardrails.ts nibrs-shooting-override);
 // the proxy is offered, never substituted.
 const SHOOTING = (text: string) =>
-  `NIBRS does not track shootings as a category, so I can't apply "${text.trim()}". For fatal shootings, the Homicide Reports tab has firearm homicides. The closest NIBRS figure is aggravated assault with a firearm, which also includes brandishing, pistol-whipping and threats, not only people who were shot; ask for "firearm aggravated assault victims" if that is what you want. I haven't answered with a number that leaves it out.`;
+  `NIBRS does not track shootings as a category, so I can't apply "${text.trim()}". For fatal shootings, SHR has firearm homicides. The closest NIBRS figure is aggravated assault with a firearm, which also includes brandishing, pistol-whipping and threats, not only people who were shot; ask for "firearm aggravated assault victims" if that is what you want. I haven't answered with a number that leaves it out.`;
 // Option 3 batch 1: the established demographic-rate limitation (P078) and unrecorded statements (P341).
 export const DEMOGRAPHIC_RATE = (text: string) =>
   `I can't apply "${text.trim()}": a per-capita rate for a demographic group needs population denominators by race, sex or age that the FBI data does not include. I can show raw counts, or the group's share of reported victims, offenders or arrestees. I haven't answered with a number that leaves it out.`;
@@ -103,6 +103,8 @@ const MONTH_PERIODS: Rule[] = [
     pattern: R(String.raw`${YEARS_NAMED}\b(?:in\s+)?(?:the\s+)?first\s+(\d{1,2}|two|three|four|five|six|seven|eight|nine|ten|eleven)\s+months?\b(?:\s+of\s+(?:each|every)\s+(?:calendar\s+)?year)?`) },
   { concept: "months-through", value: () => "months:6", pattern: R(String.raw`${YEARS_NAMED}\b(?:in\s+)?(?:the\s+)?first\s+half\b(?:\s+of\s+(?:each|every|the)\s+(?:calendar\s+)?year)?`) },
   { concept: "period", value: (m) => `monthrange:${m[2]}-${monthNo(m[1])}:${m[4]}-${monthNo(m[3])}`, pattern: R(String.raw`\bfrom\s+(${MONTH})\s+(${YEAR})\s+(?:to|through|until|-)\s+(${MONTH})\s+(${YEAR})\b`) },
+  // "January through June 2018": both months in the one year named after the second.
+  { concept: "period", value: (m) => `monthrange:${m[3]}-${monthNo(m[1])}:${m[3]}-${monthNo(m[2])}`, pattern: R(String.raw`\b(?:from\s+)?(${MONTH})\s+(?:to|through|thru|until|-)\s+(${MONTH})\s+(${YEAR})\b`) },
   { concept: "period", value: (m) => `month:${m[2]}-${monthNo(m[1])}`, pattern: R(String.raw`\b(?:(?:in|for|during|of)\s+)?(${MONTH})\s+(${YEAR})\b`) },
 ];
 const EARLY_CONCEPTS = new Set(["officer-victims", "election", "outside-us", "ori", "phase-unsupported", "rolling", "daily", "two-way-rank", "clearance-reason", "court", "sub-city", "peer", "cohort", "overdose-deaths", "immigration-status", "shooting", "demographic-rate", "statements", "meta-codes", "drug-activity"]); // meta-codes: before "list" and the measures
@@ -120,6 +122,10 @@ const FILTERS: Rule[] = [
   { concept: "filter", value: () => "weapon:13", pattern: R(String.raw`\b(?:with\s+(?:a\s+)?)?rifles?\b`) },
   { concept: "filter", value: () => "weapon:14", pattern: R(String.raw`\b(?:with\s+(?:a\s+)?)?shotguns?\b`) },
   { concept: "filter", value: () => "weapon:20", pattern: R(String.raw`\b(?:with\s+(?:a\s+)?)?(?:knives|knife)\b`) },
+  // Jeff 2026-11-24: "armed robbery" is a robbery with a firearm, knife or other weapon recorded (not hands/fists, unknown or none).
+  { concept: "filter", value: () => "weapon:armed", pattern: R(String.raw`\barmed(?=\s+robber(?:y|ies)\b)`) },
+  // Jeff 2026-12-03: "incidents with more than one victim" keeps the count in incidents; the victim count is a condition on the incident.
+  { concept: "filter", value: () => "victims:multiple", pattern: R(String.raw`\b(?:more\s+than\s+one|multiple|two\s+or\s+more|2\+|several)\s+victims?\b`) },
   // Not a weapon law violation ("gun possession", "possession of a firearm": job AR6), which is its own crime.
   { concept: "filter", value: () => "weapon:firearm", pattern: R(String.raw`(?<!\b(?:possession|carrying)\s+of\s+(?:a\s+)?|\b(?:illegal|unlawful)\s+|\bcarrying\s+(?:a\s+)?(?:concealed\s+)?)\b(?:(?:that|which)\s+)?(?:involv(?:e|es|ing)\s+(?:the\s+)?use\s+of\s+a\s+)?(?:guns?|firearms?)\b(?!\s+(?:possession|laws?\s+violations?|laws?|violations?)\b)`) },
   // drugs
@@ -159,13 +165,17 @@ const FILTERS: Rule[] = [
   // locations and relationships (values)
   { concept: "filter", value: () => "location:20", pattern: R(String.raw`\bat\s+(?:residences?|homes?)\b`) },
   { concept: "filter", value: () => "location:13", pattern: R(String.raw`\bon\s+(?:the\s+)?streets?\b`) },
-  { concept: "filter", value: () => "location:22", pattern: R(String.raw`\bat\s+schools?\b`) },
+  { concept: "filter", value: () => "location:22", pattern: R(String.raw`\bat\s+schools?\b(?!\s+(?:or|and)\s+college)`) },
+  // FREEZE4 R3: the school and college LOCATION TYPES (not a named campus or university).
+  { concept: "filter", value: () => "location:22", pattern: R(String.raw`\bat\s+(?:school\s+(?:or|and)\s+college|college)\s+(?:campus(?:es)?|locations?)\b`) },
   { concept: "filter", value: () => "location:18", pattern: R(String.raw`\bin\s+parking\s+lots?\b`) },
   // Option 3 batch 1 (OVER-REFUSAL-PLAN-r3.md): location codes 07 (convenience store) and 14 (hotel/motel), lib/nibrs-codes.ts.
   { concept: "filter", value: () => "location:07", pattern: R(String.raw`\b(?:at|in)\s+(?:a\s+|the\s+)?convenience\s+stores?\b`) },
   { concept: "filter", value: () => "location:14", pattern: R(String.raw`\b(?:at|in)\s+(?:a\s+|the\s+)?(?:hotels?|motels?)(?:\s*(?:\/|or|and)\s*motels?)?\b`) },
   // Stage 3b owner decision (plan r1.3): "commercial" = the business location types (lib/nibrs-codes.ts).
   { concept: "filter", value: () => "location:commercial", pattern: R(String.raw`\bcommercial\b`), when: (_m, q) => !WHERE_MOST_ONCE.test(q) },
+  // P36 (Jeff 2026-12-06): "by someone they knew" is every relationship except stranger and unknown.
+  { concept: "filter", value: () => "relationship:known", pattern: R(String.raw`\bby\s+(?:someone|somebody|a\s+person|people)\s+(?:they|the\s+victims?|victims?|he|she)\s+(?:knew|know|knows)\b|\bby\s+(?:someone|somebody|people)\s+known\s+to\s+(?:the\s+victims?|them)\b|\bby\s+(?:someone|somebody|people)\s+(?:they|the\s+victims?)\s+(?:were|was)\s+acquainted\s+with\b`) },
   { concept: "filter", value: () => "relationship:ST", pattern: R(String.raw`\bby\s+strangers\b|\bstrangers\b`) },
 ];
 
@@ -177,7 +187,7 @@ const BREAKDOWNS: Rule[] = [
   { concept: "breakdown", value: () => "clearance-method", pattern: R(String.raw`\bby\s+arrest\s+and\s+exceptional\s+means\b|\b(?:by\s+)?arrest\s+vs\.?\s+exceptional\b|\b(?:by\s+)?arrest\s+(?:vs\.?|versus|or)\s+(?:by\s+)?exception(?:al(?:ly)?)?(?:\s+means)?\b`) },
   { concept: "breakdown", value: () => "clearance-type", pattern: R(String.raw`\bby\s+(?:the\s+)?type\s+of\s+exceptional\b|\bby\s+(?:clearance\s+)?(?:type|status|category)\b|\band\s+clearance\s+status\b`) },
   // r2: whose age is kept ("by offender age" on a victims request is not a victim-age breakdown, Codex review-13).
-  { concept: "breakdown", value: (m) => (m[1] ? `${m[1].toLowerCase()}-age` : "age"), pattern: R(String.raw`\bby\s+(?:(offender|victim)\s+)?age(?:\s+groups?)?\b`) },
+  { concept: "breakdown", value: (m) => (m[1] ? `${m[1].toLowerCase()}-age` : "age"), pattern: R(String.raw`\bby\s+(?:(offender|victim)\s+)?age(?:\s+(?:groups?|ranges?))?\b`) },
   // "<dimension> breakdown" ("offender age breakdown for robberies"): the unit word before it stays its own part.
   { concept: "breakdown", value: (m) => ({ gender: "sex", "age group": "age" } as Record<string, string>)[m[1].toLowerCase()] ?? m[1].toLowerCase(), pattern: R(String.raw`\b(age group|age|sex|gender|race|ethnicity)\s+breakdown\b`) },
   // Option 3 batch 1 (P139): "into different categories" asks for the offenses within the family.
@@ -197,7 +207,7 @@ const BREAKDOWNS: Rule[] = [
   // Jeff 2026-11-24: "most common bias" (or motivation) is the table of every bias, largest first, with a sentence naming the top one.
   { concept: "breakdown", value: () => "bias", pattern: R(String.raw`\b(?:the\s+)?(?:most\s+(?:common|frequent|prevalent)|top|leading)\s+(?:bias(?:es)?|motivations?)(?:\s*\/\s*(?:bias(?:es)?|motivations?)|\s+motivations?)?\b|\bwhat\s+(?:bias(?:es)?|motivations?)\b`) },
   // "and sex" right after another breakdown is a second breakdown (declined by the types: one breakdown only).
-  { concept: "breakdown", value: () => "sex", pattern: R(String.raw`\band\s+(?:sex|gender)\b`), when: (m, q) => /\bby\s+\w+(?:\s+\w+)?\s*$/i.test(q.slice(0, m.index)) },
+  { concept: "breakdown", value: (m) => (/^gender$/i.test(m[1]) ? "sex" : m[1].toLowerCase()), pattern: R(String.raw`\band\s+(sex|gender|race|ethnicity)\b`), when: (m, q) => /\bby\s+\w+(?:\s+\w+)?\s*$/i.test(q.slice(0, m.index)) },
 ];
 
 /** Measures: offense codes or families. Specific before general. */
@@ -224,6 +234,8 @@ const MEASURES: Rule[] = [
   // P32: "sexual assaults" is asked about like "sex offenses" (which sex offenses), never read as aggravated assault.
   // Not "sexual assault kits" or "sex offender registrations" (Codex P32 review 01.2): those aren't offenses.
   { concept: "measure", value: () => "sex_offense", pattern: R(String.raw`\b(?:all\s+)?(?:forcible\s+)?sex(?:ual)?\s+(?:offenses?|crimes?|assaults?)\b(?!\s+(?:kits?|evidence|exams?|nurses?|forensic|registr\w*|backlogs?))`) },
+  // "Crimes against persons" is the NIBRS category (Jeff 2026-12-03), counted by victim; never "against" as a comparison.
+  { concept: "measure", value: () => "person_crimes", pattern: R(String.raw`\b(?:all\s+)?(?:nibrs\s+)?(?:crimes?|offen[cs]es?)\s+against\s+(?:persons?|people)\b`) },
   { concept: "measure", value: () => "violent_crime", pattern: R(String.raw`\b(?:total\s+)?violent(?:\s+(?:crimes?|offenses?))?\b`) },
   { concept: "measure", value: () => "property_crime", pattern: R(String.raw`\b(?:total\s+)?property(?:\s+(?:crimes?|offenses?))\b`) },
   { concept: "measure", value: () => "all_crime", pattern: R(String.raw`\b(?:total|all|overall)\s+(?:crimes?|offenses?)\b`) },
@@ -362,6 +374,8 @@ const RULES: Rule[] = [
   { concept: "grain", value: () => "year", pattern: R(String.raw`\b(?:from\s+)?as\s+far\s+back\s+as\s+(?:you\s+can|possible|available|(?:there\s+is|we\s+have)\s+data|(?:the\s+)?data\s+(?:goes|exists|allows)|it\s+goes)\b|\bfor\s+as\s+many\s+years\s+as\s+(?:possible|available|you\s+(?:can|have))\b|\b(?:for\s+)?all\s+(?:available\s+)?years\b|\bevery\s+year\s+available\b|\b(?:from\s+)?(?:the\s+)?beginning\s+of\s+(?:the\s+)?(?:data|records)(?:\s+(?:until|to|through)\s+(?:the\s+)?present)?\b|\b(?:the\s+)?full\s+history(?:\s+of)?\b|\bhistorical(?:ly)?\b|\bsince\s+(?:records|data)\s+(?:began|start(?:ed)?)\b`) },
   { concept: "period", value: (m) => `range:${m[1]}:${m[2]}`, pattern: R(String.raw`\b(${YEAR})\s*(?:-|–|—|to|through|thru)\s*(${YEAR})\b`) },
   { concept: "period", value: (m) => `last:${numberToken(m[1])}`, pattern: R(String.raw`\b(?:over\s+|in\s+|for\s+|during\s+)?(?:the\s+)?(?:last|past|previous|prior)\s+(${NUMBER})\s+(?:(?:full|complete|calendar)\s+)?years\b`) },
+  // "going back at least 15 years" (Jeff 2026-12-03): the last 15 complete years; "at least" asks for no more than that here.
+  { concept: "period", value: (m) => `last:${numberToken(m[1])}`, pattern: R(String.raw`\b(?:going|looking|reaching)\s+back\s+(?:at\s+least\s+|about\s+|around\s+|over\s+)?(${NUMBER})\s+(?:(?:full|complete|calendar)\s+)?years\b`) },
   { concept: "period", value: () => "lastyear", pattern: R(String.raw`\b(?:in\s+)?last\s+year\b`) },
   // "the current murder trend": Current Trends' recent months (Jeff 2026-11-05: "current trends" is Current Trends').
   // Read as its own part; the answer fills the months from the release (lib/nibrs-shadow/answer.ts).
@@ -430,6 +444,11 @@ const RULES: Rule[] = [
   { concept: "place", value: () => "national", pattern: R(String.raw`\b(?:(?:in\s+)?the\s+)?(?:national(?:ly)?|nationwide|countrywide|united\s+states|america|(?:the\s+)?(?:nation|country))\b`) },
   { concept: "entity", value: (m) => listKey(m[0]), pattern: R(String.raw`\b(?:county\s+(?:agenc(?:y|ies)|sheriffs?(?:['’]\s*offices)?)|sheriffs?(?:['’]\s*offices)?|police\s+(?:departments?|agencies)|cities|city|towns?|counties|agencies|agency|departments|states|state)\b`) },
   // ---- presentation, connectors and share/filter linking words ----
+  // "this year's SFPD ..." : the possessive on a period word adds nothing (Jeff 2026-12-03).
+  // (The period words are cut from the question first, so the "'s" is left alone, after a space.)
+  { concept: "possessive", state: "context", pattern: R(String.raw`(?<=\b(?:year|month|quarter|week)|\b(?:19|20)\d{2}|\s|^)['’]s\b`) },
+  // "Break out X by ..." asks for the breakdown the "by" part names; the words themselves add nothing (Jeff 2026-12-03).
+  { concept: "presentation", state: "context", pattern: R(String.raw`\bbreak(?:ing)?\s+(?:it\s+|them\s+)?(?:out|down)\b`) },
   { concept: "presentation", state: "context", pattern: R(String.raw`\b(?:(?:in|as)\s+(?:a\s+)?)?(?:nibrs|fbi|crime\s+data|data|stats|statistics|info(?:rmation)?|chart|graph|table|plot|figures|numbers|breakdown|summary|list|results?|series|bars?)\b`) },
   { concept: "connector", state: "context", pattern: R(String.raw`(?:^|\s)(?:and|&|,)(?=\s|$)`) },
   { concept: "connector", state: "context", pattern: R(String.raw`\b(?:that|who|which)\s+(?:were|was|involved)\b|\binvolv(?:ed|ing)\b|\bkilled\s+with\b|\bcommitted\s+by\b|\breported\s+by\b|\bwith\b(?=\s+(?:a\s+)?(?:handgun|rifle|shotgun|knife|gun|firearm))`) },
@@ -550,8 +569,7 @@ function recordNibrsPhraseFiller(ledger: RequestLedger): void {
     if (!m) continue;
     const span: Span = [m.index, m.index + m[0].length];
     if (ledger.parts.some((p) => p.span[0] < span[1] && span[0] < p.span[1])) continue;
-    ledger.record({ concept: "filler", span, rule: "nibrs-phrase-filler", state: "context" });
-  }
+    ledger.record({ concept: "filler", span, rule: "nibrs-phrase-filler", state: "context" });  }
 }
 
 // "in all Texas cities over 50,000" / "show the complete list of": all, every, entire and complete link words too (capability state-city-list; the rank answer reads them for "show every row").
@@ -634,7 +652,7 @@ function buildNibrsLedger(question: string): RequestLedger {
   recordContext(ledger);
   // Before places: codes, decade words, rolling windows, months ("May 2025" is not a place), refused topics and the
   // peer/cohort operations (whose words contain place-like nouns).
-  const early = RULES.filter((r) => EARLY_CONCEPTS.has(r.concept) || MONTH_PERIODS.includes(r));
+  const early = RULES.filter((r) => EARLY_CONCEPTS.has(r.concept) || MONTH_PERIODS.includes(r) || (r.concept === "measure" && /\\s\+against\\s\+/.test(r.pattern.source)));
   for (const rule of early) recordAll(ledger, rule);
   // The county rule first: it reads any state after "Sheriff's Office" (Codex place review 02).
   recordSeasons(ledger);
@@ -643,6 +661,8 @@ function buildNibrsLedger(question: string): RequestLedger {
   recordCountySheriffs(ledger);
   recordPlaces(ledger);
   recordAll(ledger, { concept: "possessive", state: "context", pattern: /['’]s\b/g, when: (pm) => ledger.parts.some((p) => p.concept === "place" && p.span[1] >= pm.index - 1 && p.span[1] <= pm.index) });
+  // "and excluding 2026": the last N complete years already leave out an unfinished year, and the answer says so (Jeff 2026-12-03). Before the bare-year rule reads "2026" as a second period.
+  recordAll(ledger, { concept: "filler", state: "context", pattern: /\b(?:and\s+)?(?:excluding|except(?:\s+for)?|without)\s+(?:the\s+year\s+)?(?:19|20)\d{2}\b/gi });
   for (const rule of RULES.filter((r) => !early.includes(r))) recordAll(ledger, rule);
   recordDemographicRate(ledger);
   recordWhich(ledger);

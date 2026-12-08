@@ -152,6 +152,8 @@ const MANUAL_ALIASES: GeoPlaceCatalogEntry[] = [
   // B1: the departments' own initials name the city agency (Louisville Metro; Lexington-Fayette Urban County).
   city("Louisville", "KY", ["LMPD", "Louisville Metro Police Department"]),
   city("Lexington", "KY", ["LFUCPD", "Lexington Police Department", "Lexington-Fayette Urban County Police Department"]),
+  // Engine 2.0 (QL-ct-c73231a211): the consolidated department's own name is one place, not "Charlotte" plus an unread "-Mecklenburg".
+  city("Charlotte", "NC", ["Charlotte-Mecklenburg", "Charlotte Mecklenburg", "Charlotte-Mecklenburg Police Department", "CMPD"]),
   city("Portland", "OR", ["Portland", "Portland, Oregon", "Portland OR"]),
   city("Portland", "ME", ["Portland", "Portland, Maine", "Portland ME"]),
   // Consolidated city-county governments whose common name was absent from the

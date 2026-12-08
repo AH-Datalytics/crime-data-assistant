@@ -34,7 +34,10 @@ check(s6?.type === "series" && s6.filters.includes("sex:F") && s6.filters.includ
 // ---- N3 / N5 breakdowns ----
 const b1 = spec("robbery offenders in Fort Worth, Texas in 2025 by age group");
 check(b1?.type === "breakdown" && b1.dim === "age" && b1.unit === "offenders", "N3: one breakdown in the stated unit");
-check(decide("robbery offenders in Fort Worth, Texas in 2025 by age group and sex").kind === "decline", "two breakdowns are declined, never one dropped");
+// Victim default (Jeff via Coordinator 12-05): two different attributes of the counted person are one two-way table; any other pair is declined, never one dropped.
+const b1x = spec("robbery offenders in Fort Worth, Texas in 2025 by age group and sex");
+check(b1x?.type === "breakdown" && b1x.dim === "age" && b1x.dim2 === "sex", "two attributes of the person are one two-way table");
+check(decide("robbery offenders in Fort Worth, Texas in 2025 by weapon and sex").kind === "decline", "two breakdowns that are not both person attributes are declined, never one dropped");
 check(decide("murder victims in Fort Worth, Texas by weapon type by month in 2025").kind === "decline", "a monthly breakdown is declined (yearly tables)");
 const b2 = spec("Fort Worth, Texas rape clearances by type in 2025");
 check(b2?.type === "breakdown" && b2.dim === "clearance-type", "N5: clearances by type");

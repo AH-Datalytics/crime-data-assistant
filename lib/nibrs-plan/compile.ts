@@ -230,6 +230,19 @@ function unitsSql(measureId: string, unit: string, read: Read, groupCols: string
         WHERE p.data_year = o.data_year AND p.ori = o.ori AND p.incident_num = o.incident_num
           AND p.loss_type = '7' AND p.property_description IN (${list(CARJACK_VEHICLES)}))${incidentFilter("o")}` };
   }
+  if (measureId === "victims.carjacking") {
+    // The victims of the carjacking offenses (the 120 victim links of incidents with a stolen vehicle), each once; used when a victim attribute (age) is asked.
+    if (unit !== "victim") return { error: `victims.carjacking is counted by victim, not ${unit}` };
+    return { entity: "victim", sql: `SELECT DISTINCT v.data_year, v.ori, v.incident_num, v.victim_seq || ':' || v.key_occurrence AS sub, substr(v.incident_date, 1, 6) AS ym${extra}
+      FROM ${read("victim")} v JOIN ${read("victim_offense")} vo
+        ON vo.data_year = v.data_year AND vo.ori = v.ori AND vo.incident_num = v.incident_num
+       AND vo.victim_seq = v.victim_seq AND vo.key_occurrence = v.key_occurrence ${joins}
+      WHERE vo.connected_offense = '120'
+        AND EXISTS (SELECT 1 FROM ${read("offense")} o9 WHERE ${sameIncident("o9", "v")} AND o9.offense_code = vo.connected_offense)
+        AND EXISTS (SELECT 1 FROM ${read("property")} p
+          WHERE p.data_year = v.data_year AND p.ori = v.ori AND p.incident_num = v.incident_num
+            AND p.loss_type = '7' AND p.property_description IN (${list(CARJACK_VEHICLES)}))${incidentFilter("v")}` };
+  }
   if (measureId === "incidents.carjacking") {
     if (unit !== "incident") return { error: `carjacking is counted by incident, not ${unit}` };
     return { entity: "incident", sql: `SELECT DISTINCT o.data_year, o.ori, o.incident_num, NULL AS sub, substr(o.incident_date, 1, 6) AS ym${extra}
@@ -265,15 +278,25 @@ function unitsSql(measureId: string, unit: string, read: Read, groupCols: string
     // The weapons live in the child tables arrestee_weapon (Group A) and group_b_arrest_weapon (Group B), one row per recorded weapon slot.
     const armedA = (a: string) => ` AND EXISTS (SELECT 1 FROM ${read("arrestee_weapon")} w WHERE w.data_year = ${a}.data_year AND w.ori = ${a}.ori AND w.incident_num = ${a}.incident_num AND w.arrestee_seq = ${a}.arrestee_seq AND w.key_occurrence = ${a}.key_occurrence AND w.arrestee_weapon IN (${list(FIREARM_WEAPONS)}))`;
     const armedB = (a: string) => ` AND EXISTS (SELECT 1 FROM ${read("group_b_arrest_weapon")} w WHERE w.data_year = ${a}.data_year AND w.ori = ${a}.ori AND w.arrest_transaction_num = ${a}.arrest_transaction_num AND w.arrestee_seq = ${a}.arrestee_seq AND w.occurrence = ${a}.occurrence AND w.arrestee_weapon IN (${list(FIREARM_WEAPONS)}))`;
+    // An agency-year counts only with at least one Group A incident dated in that year (Runner 1's key rule, Coordinator 12-04): the gate applies to Group A and Group B rows alike, by arrest year.
+    const gate = (a: string) => ` AND (${a}.ori, substr(${a}.arrest_date, 1, 4)) IN (SELECT DISTINCT gi.ori, substr(gi.incident_date, 1, 4) FROM ${read("incident")} gi)`;
     const cond = incidentFilter("a");
-    const groupA = `SELECT DISTINCT a.data_year, a.ori, a.incident_num, a.arrestee_seq || ':' || a.key_occurrence AS sub, substr(a.arrest_date, 1, 6) AS ym${extra}
-      FROM ${read("arrestee")} a ${joins} WHERE coalesce(a.multiple_arrestee_indicator, '') <> 'M'${armedA("a")}${cond}`;
+    // The FBI's multiple-arrestee rule (ruled 12-04, Runner 1's dedup): one row per arrestee and arrest offense, the earliest valid arrest date kept, the arrest year read from the kept row.
+    // Group A: per data year, agencies with no header that year dropped (orphans), M left out. Group B: once across all years, no M rule.
+    const validDate = (a: string) => `CASE WHEN try_strptime(${a}.arrest_date, '%Y%m%d') IS NOT NULL THEN 0 ELSE 1 END`;
+    const firstBuilt = `(SELECT min(h0.data_year) FROM ${read("agency_year")} h0)`;
+    const dedupA = `(SELECT * EXCLUDE (rn) FROM (SELECT x.*, row_number() OVER (PARTITION BY x.data_year, x.ori, x.incident_num, x.arrestee_seq, x.arrest_offense ORDER BY ${validDate("x")}, x.arrest_date, x.key_occurrence) AS rn
+        FROM ${read("arrestee")} x WHERE x.data_year < ${firstBuilt} OR EXISTS (SELECT 1 FROM ${read("agency_year")} h WHERE h.ori = x.ori AND h.data_year = x.data_year)) WHERE rn = 1)`;
+    const dedupB = `(SELECT * EXCLUDE (rn) FROM (SELECT x.*, row_number() OVER (PARTITION BY x.ori, x.arrest_transaction_num, x.arrestee_seq, x.arrest_offense ORDER BY ${validDate("x")}, x.arrest_date, x.data_year) AS rn
+        FROM ${read("group_b_arrest")} x) WHERE rn = 1)`;
+    const groupA = `SELECT DISTINCT a.data_year, a.ori, a.incident_num, a.arrestee_seq || ':' || a.key_occurrence || ':' || a.arrest_offense AS sub, substr(a.arrest_date, 1, 6) AS ym${extra}
+      FROM ${dedupA} a ${joins} WHERE coalesce(a.multiple_arrestee_indicator, '') <> 'M'${armedA("a")}${gate("a")}${cond}`;
     if (parts.rest("a")) return { entity: "arrestee", sql: groupA };
     if (joins.trim()) return { error: "v0 groups gun arrests by the arrestee's own columns only" };
     return { entity: "arrestee", sql: `${groupA}
       UNION ALL
-      SELECT DISTINCT a.data_year, a.ori, 'B:' || a.arrest_transaction_num AS incident_num, a.arrestee_seq || ':' || CAST(a.occurrence AS VARCHAR) AS sub, substr(a.arrest_date, 1, 6) AS ym${extra}
-      FROM ${read("group_b_arrest")} a WHERE a.identical_to_line_no IS NULL${armedB("a")}${parts.own("a")}` };
+      SELECT DISTINCT a.data_year, a.ori, 'B:' || a.arrest_transaction_num AS incident_num, a.arrestee_seq || ':' || CAST(a.occurrence AS VARCHAR) || ':' || a.arrest_offense AS sub, substr(a.arrest_date, 1, 6) AS ym${extra}
+      FROM ${dedupB} a WHERE TRUE${armedB("a")}${gate("a")}${parts.own("a")}` };
   }
   // Job AR6: arrests for a Group B offense (DUI, disorderly conduct, trespass ...) are standalone Group B arrest reports,
   // one per arrestee line, the FBI's identical repeats left out (as in every arrest, increment 7). They have no incident:
@@ -445,7 +468,7 @@ export function compilePlan(plan: NibrsPlan, period: ResolvedPeriod, t: CompileT
   if (!grid) {
     if (plan.geography.places.length !== 1) return no("v0 compiles one place");
     if (place.kind !== "agency") return no(`v0 compiles one agency; ${place.kind} totals need status evidence across their agencies (D6) and come later`);
-  } else if (plan.groupings[0]?.dimension !== "time.month" || plan.groupings.slice(1).some((g) => g.dimension.startsWith("time.")) || plan.groupings.length > 2
+  } else if (plan.groupings[0]?.dimension !== "time.month" || plan.groupings.slice(1).some((g) => g.dimension.startsWith("time.")) || plan.groupings.length > (plan.statistics.length === 1 ? 3 : 2)
     || !(plan.statistics.length === 1 || (plan.statistics.length === 2 && plan.statistics[1].kind === "incidents" && plan.groupings.length === 2)))
     // A monthly grid of one count, by at most one category (coordinator 2026-11-04: a state or national sum by category), with its
     // incidents beside it (P171, a state's clearance by type: P66).
@@ -567,6 +590,9 @@ export function compilePlan(plan: NibrsPlan, period: ResolvedPeriod, t: CompileT
         // occurrence), so any segment of that code in the incident counts. That is exact while an incident holds at most one offense segment per code: scripts/check-release-occurrence.py
         // fails a release in which a code repeats (offense or offense_weapon key_occurrence > 1), and none of the 2017-2026 canon2-20261118-host years does.
         unitConds.push((read) => `EXISTS (SELECT 1 FROM ${read("offense_weapon")} w2 WHERE ${sameIncident("w2", "vo")} AND w2.offense_code = vo.connected_offense AND ${weaponIn("w2", values)})`);
+      else if ((on === "victim victim.victim_count incident incident" || on === "victim victim.victim_count incident offense") && values.join() === "2+")
+        // Jeff 2026-12-03: an incident (or an offense of one) with more than one victim segment; the count stays incidents/offenses.
+        unitConds.push((read) => `(SELECT COUNT(*) FROM ${read("victim")} v2 WHERE ${sameIncident("v2", "o")}) > 1`);
       else if (on === "offense offense.offense incident arrestee")
         // Increment 6: an arrest on an incident that has an offense with one of the codes.
         unitConds.push((read) => `EXISTS (SELECT 1 FROM ${read("offense")} o2 WHERE ${sameIncident("o2", "a")} AND o2.offense_code IN (${list(values)}))`);
@@ -606,7 +632,12 @@ export function compilePlan(plan: NibrsPlan, period: ResolvedPeriod, t: CompileT
   const years = isArrest ? (t.arrestYears ?? t.builtYears) : clearBasis ? t.builtYears : t.builtYears.filter((y) => y >= firstYear);
   if (!years.length) return no(`no built data year at or after ${firstYear}`);
   // The agency-month status is the month's own (an arrest month counts whatever its status), so it stays on the built years.
-  const read = (table: string) => `read_parquet([${(table === "agency_month_status" && isArrest ? t.builtYears : years).map((y) => q(`${t.root}/${table}/data_year=${y}/data.parquet`)).join(", ")}], hive_partitioning = true)`;
+  // Only arrestee and group_b_arrest have a 2016 partition; every other table starts at its first built year (no invented zeros).
+  // Gun arrests (12-04): the weapon tables and the incident table (the agency-year gate) also have a 2016 partition, read with the arrest years.
+  const armedFirearm = plan.measures[0].id === "arrests.armed_firearm";
+  const arrestTables = armedFirearm ? ["arrestee", "group_b_arrest", "arrestee_weapon", "group_b_arrest_weapon", "incident"] : ["arrestee", "group_b_arrest"];
+  const yearsFor = (table: string) => (isArrest && (table === "agency_month_status" || !arrestTables.includes(table)) ? t.builtYears : years);
+  const read = (table: string) => `read_parquet([${yearsFor(table).map((y) => q(`${t.root}/${table}/data_year=${y}/data.parquet`)).join(", ")}], hive_partitioning = true)`;
   const and = (cs: string[]) => cs.map((c) => `
       AND ${c}`).join("");
   const restFilter = (a: string) => and([...incidentConds.map((c) => `EXISTS (SELECT 1 FROM ${read("property")} p WHERE p.data_year = ${a}.data_year AND p.ori = ${a}.ori AND p.incident_num = ${a}.incident_num AND ${c})`),
@@ -616,7 +647,9 @@ export function compilePlan(plan: NibrsPlan, period: ResolvedPeriod, t: CompileT
   const units = unitsSql(m.id, m.unit, read, groupCols, joins.map((j) => j(read)).join(" "), incidentFilter, { rest: restFilter, own: ownFilter },
     // P120 (Jeff 2026-11-16): victims of a property crime with a victim age (juvenile robbery victims) are counted by victim.
     // P297 (Jeff 2026-11-24): the violent-crime weapon table counts robbery by victim too.
-    plan.filters.some((f) => f.kind === "attribute" && f.dimension === "victim.age") || attrDims.some((g) => g.dimension === "offense_weapon.weapon"));
+    // Jeff 2026-12-05: robbery and violent-crime victims are broken down by the victim's age, sex, race or ethnicity too.
+    // Jeff 2026-12-05: "violent crime with a firearm" counts the four offenses by victim, the firearm on the victim's offense.
+    plan.filters.some((f) => (f.kind === "attribute" && f.dimension === "victim.age") || (f.kind === "exists" && f.entity === "offense_weapon" && f.scope === "victim")) || attrDims.some((g) => g.dimension === "offense_weapon.weapon" || /^victim\./.test(g.dimension)));
   if ("error" in units) return no(units.error);
   // The cube read side (flag-gated, off by default): a plan that is exactly one cube cell family is counted from the cube.
   // Only a measure whose whole definition is "the units of these offense codes" may be read from a cube (cubeServesMeasure): a measure with more in its statement than its codes
@@ -681,7 +714,9 @@ export function compilePlan(plan: NibrsPlan, period: ResolvedPeriod, t: CompileT
   const O = grid ? "ori, " : "";
   const parts = [
     ...(bigGrid ? [`${GRID} AS (SELECT ${oriRows(grid!)} AS ori)`] : []),
-    ...(clearBasis ? [`units0 AS (${units.sql})`,
+    // Speed (Jeff 12-05, city lists): units0 is read twice (scoped, scoped_c), so DuckDB materializes it and cannot carry the later agency
+    // condition into the scan; the same condition is applied inside it, so only the asked agencies are joined and counted.
+    ...(clearBasis ? [`units0 AS (SELECT * FROM (${units.sql}) WHERE ${oriIs("ori")})`,
       `units AS (SELECT u0.*, ${cymCol} AS cym FROM units0 u0
         LEFT JOIN (SELECT data_year, ori, incident_num, cleared_exceptionally, exceptional_clearance_date FROM ${read("incident")} WHERE ${oriIs("ori")}) ci ON ci.data_year = u0.data_year AND ci.ori = u0.ori AND ci.incident_num = u0.incident_num
         LEFT JOIN (SELECT data_year, ori, incident_num, min(nullif(arrest_date, '')) AS ad FROM ${read("arrestee")} WHERE ${oriIs("ori")} GROUP BY data_year, ori, incident_num) ce ON ce.data_year = u0.data_year AND ce.ori = u0.ori AND ce.incident_num = u0.incident_num)`] : [`units AS (${cube ? cube.sql : units.sql})`]),

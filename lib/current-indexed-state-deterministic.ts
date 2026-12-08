@@ -140,7 +140,7 @@ LIMIT 1000`;
   return {
     sql,
     title: `${offenseLabel[0].toUpperCase()}${offenseLabel.slice(1)} Rates Indexed to ${baseline}`,
-    explanation: `Rates for ${selectedStates.map((state) => state.name).join(", ")}${includeNational ? " and the national sample" : ""}, indexed so ${baseline} equals 100. Rates use the combined population served by the consistently reporting Current Trends sample agencies in each state, not full-state population or statewide estimates. The latest year may be partial.`,
+    explanation: `Rates for ${selectedStates.map((state) => state.name).join(", ")}${includeNational ? " and Current Trends" : ""}, indexed so ${baseline} equals 100. Rates use the combined population served by the consistently reporting Current Trends sample agencies in each state, not full-state population or statewide estimates. The latest year may be partial.`,
     columns,
     chartConfig: {
       type: "line",

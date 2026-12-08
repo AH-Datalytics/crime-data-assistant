@@ -209,7 +209,7 @@ function sourceLabel(source: MetadataSource): string {
 function chartSource(source: MetadataSource): string {
   switch (source) {
     case "current": return "RTCI";
-    case "historical": return "FBI SRS";
+    case "historical": return "FBI Historical Library";
     case "nibrs": return "FBI NIBRS";
     case "shr": return "FBI SHR";
     case "hate_crime": return "FBI Hate Crime Statistics";
@@ -265,7 +265,7 @@ function offenseCodesResult(source: MetadataSource, question: string): MetadataC
       : [["violent crime", NIBRS_UCR_VIOLENT_CODES], ["property crime", NIBRS_UCR_PROPERTY_CODES]];
   const rows = groups.flatMap(([group, codes]) => codes.map((code) => ({ group, code, offense: UCR_CODES[code] ?? code })));
   const named = groups.map(([g]) => g).join(" and ");
-  const explanation = `These are the NIBRS offense codes this tool counts as ${named} (the FBI's traditional ${named} group). NIBRS also records other offenses, such as fraud, vandalism and stolen property, which are counted under their own names.`;
+  const explanation = `These are the NIBRS offense codes Crime Index counts as ${named} (the FBI's traditional ${named} group). NIBRS also records other offenses, such as fraud, vandalism and stolen property, which are counted under their own names.`;
   return result(source, "offense_codes", "SELECT 'NIBRS offense codes from the application code lists' AS answer", rows, explanation);
 }
 
@@ -273,8 +273,8 @@ function offenseCodesResult(source: MetadataSource, question: string): MetadataC
 function dataSourcesResult(source: MetadataSource, question: string): MetadataCoverageResult {
   const clearance = /\bclearance|cleared|solved\b/i.test(question);
   const explanation = clearance
-    ? "In this tool, the Historical tab has clearance percentages by year for the U.S., each state and city or county agencies, and the NIBRS tab has clearances by method (arrest or exceptional means) and by exceptional-clearance reason. The underlying FBI data is published on the FBI's Crime Data Explorer (cde.ucr.cjis.gov)."
-    : "In this tool: Current Trends has recent monthly counts for a sample of agencies; the Historical tab has yearly FBI counts and rates back to 1960; the NIBRS tab has incident-level detail (victims, offenders, weapons, locations, clearances); Homicide Reports has homicide detail since 1976. The underlying FBI data is published on the FBI's Crime Data Explorer (cde.ucr.cjis.gov).";
+    ? "In Crime Index, the Historical Library has clearance percentages by year for the U.S., each state and city or county agencies, and NIBRS has clearances by method (arrest or exceptional means) and by exceptional-clearance reason. The underlying FBI data is published on the FBI's Crime Data Explorer (cde.ucr.cjis.gov)."
+    : "In Crime Index: Current Trends has recent monthly counts for a sample of agencies; the Historical Library has yearly FBI counts and rates back to 1960; NIBRS has incident-level detail (victims, offenders, weapons, locations, clearances); Homicide Reports has homicide detail since 1976. The underlying FBI data is published on the FBI's Crime Data Explorer (cde.ucr.cjis.gov).";
   return result(source, "data_sources", "SELECT 'Data sources described from the application' AS answer", [{ answer: explanation }], explanation);
 }
 

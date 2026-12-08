@@ -256,7 +256,7 @@ ORDER BY hac.year`;
       yAxisLabel: rate ? "Rate per 100,000" : "Reported offenses",
     },
     chartMeta: {
-      source: source === "current" ? "RTCI" : "FBI SRS",
+      source: source === "current" ? "RTCI" : "FBI Historical Library",
       agencyCount: places.length,
       population: null,
     },

@@ -12,8 +12,8 @@ export function titleCase(text: string): string {
   return text.split(" ").map((w, i) => {
     if (!w || /\d/.test(w)) return w;
     if (i > 0 && SMALL.has(w.toLowerCase())) return w.toLowerCase();
-    // Each part after a slash starts with a capital too: "Drug/Narcotic Violation Offenses".
-    return w.split("/").map((p) => (p ? `${p[0].toUpperCase()}${p.slice(1)}` : p)).join("/");
+    // Each part after a slash starts with a capital too: "Drug/Narcotic Violation Offenses". A word after an opening bracket too: "(Officers and Civilians)" (review 2026-12-06, W6).
+    return w.split("/").map((p) => { if (!p) return p; const k = /^[("]*/.exec(p)![0].length; return k >= p.length ? p : `${p.slice(0, k)}${p[k].toUpperCase()}${p.slice(k + 1)}`; }).join("/");
   }).join(" ");
 }
 

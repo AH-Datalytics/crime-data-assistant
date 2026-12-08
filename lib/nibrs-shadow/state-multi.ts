@@ -5,27 +5,28 @@
  * the whole question declines.
  */
 import type { NibrsPlan } from "../nibrs-plan/plan";
+import { explainTag } from "./explain";
 import { checkEnvelope, type AnswerStatement, type CellEvidence, type ResultColumn, type ResultTable } from "../nibrs-plan/result";
 import type { Delivered } from "./deliver";
 import { answerStateSum } from "./state-sum";
 import type { ShadowDeps, ShadowOutcome } from "./answer";
 
-type Decline = (why: string, detail?: string) => ShadowOutcome;
+type Decline = (why: string, detail?: string, site?: string) => ShadowOutcome;
 
 export function answerStateMulti(plan: NibrsPlan, period: { from: string; to: string }, yearSet: number[] | null, deps: ShadowDeps, statements: AnswerStatement[],
   readings: string[], consistent: boolean, decline: Decline): ShadowOutcome {
   const counted = plan.statistics.every((s) => s.kind === "count" || s.kind === "rate");
   if (plan.measures.length < 2 || plan.geography.places.length !== 1 || !counted || plan.statistics.length !== plan.measures.length || plan.transforms.length
     || plan.groupings.some((g) => g.dimension !== "time.year"))
-    return decline("This isn't available: a state or national sum of several crimes, a breakdown, a change or a ranking.");
-  if (consistent) return decline("This isn't available: Consistent Reporting Agencies for several crimes at once. Ask for one crime.");
+    return decline("This isn't available: a state or national sum of several crimes, a breakdown, a change or a ranking.", undefined, "state-multi.S1");
+  if (consistent) return decline("This isn't available: Consistent Reporting Agencies for several crimes at once. Ask for one crime.", undefined, "state-multi.S2");
   // The same crime named twice is one crime (never counted twice).
   const measures = plan.measures.filter((m, i, all) => all.findIndex((q) => q.id === m.id && JSON.stringify(q.filters ?? null) === JSON.stringify(m.filters ?? null)) === i);
-  if (measures.length < 2) return decline("This isn't available: a state or national sum of several crimes, a breakdown, a change or a ranking.");
+  if (measures.length < 2) return decline("This isn't available: a state or national sum of several crimes, a breakdown, a change or a ranking.", undefined, "state-multi.S3");
   const outs: Extract<ShadowOutcome, { kind: "answer" }>[] = [];
   for (const m of measures) {
     const stat = plan.statistics.find((s) => "measure" in s && s.measure === m.as);
-    if (!stat) return decline("This isn't available: a state or national sum of several crimes, a breakdown, a change or a ranking.");
+    if (!stat) return decline("This isn't available: a state or national sum of several crimes, a breakdown, a change or a ranking.", undefined, "state-multi.S4");
     const sub: NibrsPlan = { ...plan, measures: [m], statistics: [stat] };
     const o = answerStateSum(sub, period, yearSet, deps, statements, readings, false, decline);
     if (o.kind !== "answer") return o;
@@ -39,7 +40,7 @@ export function answerStateMulti(plan: NibrsPlan, period: { from: string; to: st
     const t = o.delivered.table;
     if (nGroup(o.delivered) !== g0 || t.columns.length !== g0 + 1 || t.rows.length !== first.rows.length
       || t.rows.some((r, i) => r.slice(0, g0).some((v, j) => v !== first.rows[i][j])))
-      return decline("This isn't available: these crimes' tables differ, so they cannot be set side by side.");
+      return decline("This isn't available: these crimes' tables differ, so they cannot be set side by side.", undefined, "state-multi.S5");
   }
   const columns: ResultColumn[] = [...first.columns.slice(0, g0), ...outs.map((o) => o.delivered.table.columns[g0])];
   const rows: ResultTable["rows"] = first.rows.map((r, i) => [...r.slice(0, g0), ...outs.map((o) => o.delivered.table.rows[i][g0])]);
@@ -53,13 +54,13 @@ export function answerStateMulti(plan: NibrsPlan, period: { from: string; to: st
   const text = [...new Set([...heads, ...outs.flatMap((o) => o.delivered.text)])];
   const answerStatements = [...new Set(outs.flatMap((o) => o.delivered.answerStatements))];
   const contractProblems = checkEnvelope({ plan: merged, table, evidence, answerStatements }, labels);
-  if (contractProblems.length) return decline("This isn't available: several crimes in one table.", `answer contract: ${contractProblems.join("; ")}`);
+  if (contractProblems.length) return decline("This isn't available: several crimes in one table.", `answer contract: ${contractProblems.join("; ")}`, "state-multi.S6");
   const delivered: Delivered = { table, evidence, chart: null, text, headline: heads[0], answerStatements, contractProblems };
   const metas = outs.map((o) => o.stateSum);
   // One record per crime: each crime's agencies, coverage and years are its own, so they are kept apart, never taken from the first.
-  if (metas.some((m) => !m)) return decline("This isn't available: several crimes in one table.", "a crime's sum has no coverage record");
+  if (metas.some((m) => !m)) return decline("This isn't available: several crimes in one table.", "a crime's sum has no coverage record", "state-multi.S7");
   const sameMeta = metas.every((m) => JSON.stringify(m) === JSON.stringify(metas[0]));
-  return { kind: "answer", plan: merged, period, sql: [...new Set(outs.map((o) => o.sql))].join(";\n"), delivered,
+  return explainTag("state-multi:answerStateMulti.ANSWER", { kind: "answer", plan: merged, period, sql: [...new Set(outs.map((o) => o.sql))].join(";\n"), delivered,
     // No buttons, so no Consistent Reporting Agencies offer; the lead still says the figures are summed across the agencies that reported.
-    stateSums: metas as NonNullable<typeof metas[number]>[], ...(sameMeta ? { stateSum: metas[0] } : {}) };
+    stateSums: metas as NonNullable<typeof metas[number]>[], ...(sameMeta ? { stateSum: metas[0] } : {}) });
 }

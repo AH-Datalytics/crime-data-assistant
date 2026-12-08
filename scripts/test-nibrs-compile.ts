@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { agencyPopulationSql, compilePlan } from "../lib/nibrs-plan/compile";
 import * as X from "../lib/nibrs-plan/examples";
+import { KNOWN_RELATIONSHIP_CODES } from "../lib/nibrs-codes";
 
 const t = { root: "/build/canonical", builtYears: [2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026] };
 const year = (y: number) => ({ kind: "absolute" as const, from: `${y}-01`, to: `${y}-12` });
@@ -192,6 +193,10 @@ const knifeVictims = ok(compilePlan(plan("victims.murder", "victim", [], [weapon
 assert.ok(knifeVictims.sql.includes("w2.offense_code = vo.connected_offense AND (w2.weapon IN ('20'))"));
 const strangers = ok(compilePlan(plan("victims.murder", "victim", [], [{ kind: "exists", scope: "victim", entity: "victim_offender", where: [{ kind: "attribute", dimension: "victim_offender.relationship", op: "in", values: ["ST"] }] }]), year(2024), t));
 assert.ok(strangers.sql.includes("r2.offender_relationship IN ('ST')"));
+// P36: someone they knew = every relationship except stranger (ST) and unknown (RU).
+const knew = ok(compilePlan(plan("victims.murder", "victim", [], [{ kind: "exists", scope: "victim", entity: "victim_offender", where: [{ kind: "attribute", dimension: "victim_offender.relationship", op: "in", values: KNOWN_RELATIONSHIP_CODES }] }]), year(2024), t));
+assert.ok(knew.sql.includes("'AQ'") && knew.sql.includes("'XS'"));
+assert.ok(!knew.sql.includes("'ST'") && !knew.sql.includes("'RU'") && !knew.sql.includes("'VO'"));
 assert.match(refuse(plan("offenses.robbery", "offense", [], [weapon("victim", firearm)])), /cannot apply an existence over offense_weapon at victim scope to offense/);
 // 35B (D19's second drug part) has a definition.
 assert.ok(ok(compilePlan(plan("offenses.drug_equipment", "offense"), year(2023), t)).sql.includes("o.offense_code IN ('35B')"));

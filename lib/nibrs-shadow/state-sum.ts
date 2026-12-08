@@ -15,6 +15,7 @@
  *   button       one fixed set of agencies that reported every month of the whole period (P03, P61)
  */
 import fs from "node:fs";
+import { explainTag } from "./explain";
 import { NOT_YET } from "./wording";
 import type { NibrsPlan } from "../nibrs-plan/plan";
 import { compilePlan, NO_CATEGORY } from "../nibrs-plan/compile";
@@ -28,7 +29,7 @@ import { srsPopulation } from "./srs";
 import { headerStates } from "../nibrs-plan/state-codes";
 import type { ShadowDeps, ShadowOption, ShadowOutcome } from "./answer";
 
-type Decline = (explanation: string, detail?: string) => ShadowOutcome;
+type Decline = (explanation: string, detail?: string, site?: string) => ShadowOutcome;
 /** The nation's header states: the 50 states and DC, each under every header code it is filed under (Nebraska: NE, NB). */
 const NATION = Object.keys(STATE_NAMES).flatMap(headerStates);
 const headerCodes = headerStates;
@@ -36,10 +37,12 @@ const list = (xs: string[]) => xs.map((x) => `'${x.replace(/'/g, "''")}'`).join(
 const pct = (part: number, whole: number) => Math.round((1000 * part) / whole) / 10;
 
 /** Header agencies of the states asked, by data year: ori, year, FBI population, header state. */
-export function agencyHeaderSql(root: string, states: string[], years: number[]): string {
+export function agencyHeaderSql(root: string, states: string[], years: number[], federalByOri = false): string {
+  // federalByOri (Jeff 12-04, via the Coordinator; gun arrests only): a federal agency (header state FS) counts in the state its ORI prefix names, as the answer key counts it.
+  const fed = federalByOri ? ` OR (u.state_abbr = 'FS' AND substr(ori, 1, 2) IN (${list(states)}))` : "";
   return `SELECT ori, u.data_year, u.population, u.state_abbr
     FROM read_parquet('${root.replace(/'/g, "''")}/agency/data.parquet'), unnest(by_year) AS t(u)
-    WHERE u.state_abbr IN (${list(states)}) AND u.data_year IN (${years.map(Number).join(", ")}) ORDER BY ori, u.data_year`;
+    WHERE (u.state_abbr IN (${list(states)})${fed}) AND u.data_year IN (${years.map(Number).join(", ")}) ORDER BY ori, u.data_year`;
 }
 /**
  * The population covered as shown (Jeff 2026-11-01): a percent, "≥" when some agencies have no FBI population, and
@@ -68,19 +71,21 @@ export type StateSumMeta = { years: StateSumYear[]; everyAgencies: number; crime
  */
 export function categorySumsFromGrid(rows: unknown[][], everySet: string[], headers: Map<number, Set<string>> | null): unknown[][] {
   const every = new Set(everySet);
-  const sums = new Map<string, { y: number; k: string | null; all: number; ev: number; iAll: number; iEv: number }>();
+  const sums = new Map<string, { y: number; k: string | null; k2: string | null; all: number; ev: number; iAll: number; iEv: number }>();
   for (const r of rows) {
     const ori = String(r[1]), y = Number(r[2]), k = r[8] === null ? null : String(r[8]), n = Number(r[3] ?? 0), ni = Number(r[9] ?? 0);
+    const k2 = r[10] === null || r[10] === undefined ? null : String(r[10]);
     if (headers && !headers.get(y)?.has(ori)) continue;
-    const key = `${y}|${k}`;
-    const s = sums.get(key) ?? { y, k, all: 0, ev: 0, iAll: 0, iEv: 0 };
+    const key = `${y}|${k}|${k2}`;
+    const s = sums.get(key) ?? { y, k, k2, all: 0, ev: 0, iAll: 0, iEv: 0 };
     s.all += n;
     s.iAll += ni;
     if (every.has(ori)) { s.ev += n; s.iEv += ni; }
     sums.set(key, s);
   }
   // [year, category, sum of every agency, sum of the Consistent Reporting Agencies, incidents of every agency, incidents of the Consistent Reporting Agencies]
-  return [...sums.values()].sort((a, b) => a.y - b.y || (a.k === b.k ? 0 : a.k === null ? 1 : b.k === null ? -1 : a.k < b.k ? -1 : 1)).map((s) => [s.y, s.k, s.all, s.ev, s.iAll, s.iEv]);
+  const cmp = (a: string | null, b: string | null) => (a === b ? 0 : a === null ? 1 : b === null ? -1 : a < b ? -1 : 1);
+  return [...sums.values()].sort((a, b) => a.y - b.y || cmp(a.k, b.k) || cmp(a.k2, b.k2)).map((s) => (s.k2 === null ? [s.y, s.k, s.all, s.ev, s.iAll, s.iEv] : [s.y, s.k, s.all, s.ev, s.iAll, s.iEv, s.k2]));
 }
 /** Agency-years (agencies x years) up to which a category sum is read from one grid evaluation instead of two (answerStateSum). */
 const ONCE_LIMIT = 40_000;
@@ -106,13 +111,16 @@ export function answerStateSum(plan: NibrsPlan, period: { from: string; to: stri
   const yearG = plan.groupings.some((g) => g.dimension === "time.year");
   // One category (coordinator 2026-11-04), by year or not; a month or two categories are not built yet.
   const catDims = plan.groupings.filter((g) => !g.dimension.startsWith("time."));
-  if (plan.groupings.some((g) => g.dimension.startsWith("time.") && g.dimension !== "time.year") || catDims.length > 1)
-    return decline("This isn't available: a state or national sum by month or by two categories.");
-  if (catDims.length && isRate) return decline("Rates by category aren't given for a state or the nation: there is no population for each group.");
+  // Victim default (Jeff via Coordinator 12-05): two of the counted person's attributes are one table of counts.
+  const twoDims = catDims.length === 2 && catDims.every((g) => /^(?:victim|offender|arrestee)\.(?:sex|race|ethnicity|age)$/.test(g.dimension))
+    && plan.statistics.length === 1 && plan.statistics[0].kind === "count";
+  if (plan.groupings.some((g) => g.dimension.startsWith("time.") && g.dimension !== "time.year") || (catDims.length > 1 && !twoDims))
+    return decline("This isn't available: a state or national sum by month or by two categories.", undefined, "state-sum.S1");
+  if (catDims.length && isRate) return decline("Rates by category aren't given for a state or the nation: there is no population for each group.", undefined, "state-sum.S2");
   const years = yearSet ?? Array.from({ length: Number(period.to.slice(0, 4)) - Number(period.from.slice(0, 4)) + 1 }, (_, i) => Number(period.from.slice(0, 4)) + i);
   // Coordinator 2026-11-24 (ruling A): one category over several years, not by year, is that category's table summed over the years.
-  if (years.length > 1 && !yearG && !catDims.length) return decline("This isn't available: a state or national total over several years without \"by year\" (each year has its own reporting agencies).");
-  if (isRate && yearG) return decline("This isn't available: a state or national rate by year.");
+  if (years.length > 1 && !yearG && !catDims.length) return decline("This isn't available: a state or national total over several years without \"by year\" (each year has its own reporting agencies).", undefined, "state-sum.S3");
+  if (isRate && yearG) return decline("This isn't available: a state or national rate by year.", undefined, "state-sum.S4");
   const where = place.kind === "national" ? "the United States" : stateName((place as { code: string }).code);
   const Where = place.kind === "national" ? "United States" : where;
   // A share always with its one decimal ("89.0%").
@@ -120,7 +128,7 @@ export function answerStateSum(plan: NibrsPlan, period: { from: string; to: stri
   const root = deps.target.root;
 
   // The universe and populations, per data year.
-  const headerSql = agencyHeaderSql(root, universeStates(place), years);
+  const headerSql = agencyHeaderSql(root, universeStates(place), years, plan.measures.every((m) => m.id === "arrests.armed_firearm"));
   const header = deps.execute(headerSql);
   // Arrests' category sums (byCategory) join this universe too: an agency counts in a year only with that year's header
   // in the place, as the yearly totals (inYear) count it (Codex arrests review 04.2: a late arrest dated in a year
@@ -136,9 +144,9 @@ export function answerStateSum(plan: NibrsPlan, period: { from: string; to: stri
   const oris = [...new Set(header.map((r) => String(r[0])))];
   // P184 (Jeff 2026-11-21, second decision): each agency's own NIBRS population only. A zero adds 0 people and its crimes stay; the FBI gives zero
   // to agencies whose people another agency already counts (a Crime Index fill counted them twice: Pennsylvania's 2024 sum reached 127% of the state).
-  if (!oris.length) return decline(`No agency in ${where} has a header in the data for ${periodWords(period.from, period.to)}.`);
+  if (!oris.length) return decline(`No agency in ${where} has a header in the data for ${periodWords(period.from, period.to)}.`, undefined, "state-sum.S5");
   const ciPop: Record<number, number> = {};
-  for (const y of years) { const p = srsPopulation(place.kind === "national" ? { kind: "national" } : { kind: "state", code: (place as { code: string }).code }, y); if (!p) return decline(`The Crime Index has no ${y} population for ${where}, so coverage cannot be stated.`); ciPop[y] = p; }
+  for (const y of years) { const p = srsPopulation(place.kind === "national" ? { kind: "national" } : { kind: "state", code: (place as { code: string }).code }, y); if (!p) return decline(`The Crime Index has no ${y} population for ${where}, so coverage cannot be stated.`, undefined, "state-sum.S6"); ciPop[y] = p; }
 
   // The monthly grid of every agency (compile.ts), as for several agencies.
   const m = plan.measures[0];
@@ -148,7 +156,7 @@ export function answerStateSum(plan: NibrsPlan, period: { from: string; to: stri
     groupings: [{ dimension: "time.month", unknown: "visible", absent: "show" }, ...catDims],
     statistics: [{ kind: "count", as: "n", measure: m.as }, ...(incStat && catDims.length ? [{ kind: "incidents" as const, as: "ni", measure: m.as }] : [])] };
   const c = compilePlan(sub, { kind: "absolute", ...period }, { ...deps.target, agencies: oris });
-  if (c.kind === "unsupported") return decline(NOT_YET, c.reason);
+  if (c.kind === "unsupported") return decline(NOT_YET, c.reason, "state-sum.S7");
   for (const s of c.query.statements) if (!statements.includes(s)) statements.push(s);
   // Speed (Jeff 2026-11-01, "it's very slow to load"): the grid is summed by agency and year in DuckDB, not read back
   // month by month (the nation's grid is 1.4 million rows; its sums are 90,000). The same figures: per agency and year,
@@ -182,10 +190,10 @@ export function answerStateSum(plan: NibrsPlan, period: { from: string; to: stri
     const both = deps.execute(`WITH g AS MATERIALIZED (${grid}),
       m AS (SELECT ori, period, any_value(n_status) AS n_status, any_value(den) AS n FROM g GROUP BY ori, period),
       cov AS (${covSelect("m")}),
-      cat AS (SELECT ori, CAST(substr(period, 1, 4) AS INTEGER) AS y, g0, sum(n) AS n${incStat ? ", sum(ni) AS ni" : ""} FROM g
-        WHERE n_status IN ('VALUE', 'REPORTED_ZERO') AND g0 IS DISTINCT FROM '${NO_CATEGORY}' GROUP BY ALL)
-      SELECT 'c' AS part, ori, y, CAST(months AS BIGINT) AS a, CAST(rep AS BIGINT) AS b, CAST(repsum AS BIGINT) AS c, CAST(conflicts AS BIGINT) AS d, CAST(val AS BIGINT) AS e, CAST(NULL AS VARCHAR) AS g0, CAST(NULL AS BIGINT) AS ni FROM cov
-      UNION ALL SELECT 's', ori, y, CAST(n AS BIGINT), NULL, NULL, NULL, NULL, g0, ${incStat ? "CAST(ni AS BIGINT)" : "CAST(NULL AS BIGINT)"} FROM cat`);
+      cat AS (SELECT ori, CAST(substr(period, 1, 4) AS INTEGER) AS y, g0${twoDims ? ", g1" : ""}, sum(n) AS n${incStat ? ", sum(ni) AS ni" : ""} FROM g
+        WHERE n_status IN ('VALUE', 'REPORTED_ZERO') AND g0 IS DISTINCT FROM '${NO_CATEGORY}'${twoDims ? ` AND g1 IS DISTINCT FROM '${NO_CATEGORY}'` : ""} GROUP BY ALL)
+      SELECT 'c' AS part, ori, y, CAST(months AS BIGINT) AS a, CAST(rep AS BIGINT) AS b, CAST(repsum AS BIGINT) AS c, CAST(conflicts AS BIGINT) AS d, CAST(val AS BIGINT) AS e, CAST(NULL AS VARCHAR) AS g0, CAST(NULL AS BIGINT) AS ni, CAST(NULL AS VARCHAR) AS g1 FROM cov
+      UNION ALL SELECT 's', ori, y, CAST(n AS BIGINT), NULL, NULL, NULL, NULL, g0, ${incStat ? "CAST(ni AS BIGINT)" : "CAST(NULL AS BIGINT)"}, ${twoDims ? "g1" : "CAST(NULL AS VARCHAR)"} FROM cat`);
     covRows = both.filter((r) => r[0] === "c").map((r) => r.slice(1, 8));
     // (the 's' rows keep their ninth column, the incidents)
     catRows = both.filter((r) => r[0] === "s");
@@ -264,7 +272,7 @@ export function answerStateSum(plan: NibrsPlan, period: { from: string; to: stri
   // Jeff (2026-11-01): one note, his words, then the source; a rate adds its basis. Nothing else.
   const note = (every: boolean) => (every ? "Includes only agencies that reported complete data." : "Includes all agencies.");
   // P185 (Jeff 2026-11-21, Savant's sentence): under a NIBRS sum over several agencies (a state or the nation), never under one agency's answer.
-  const FBI_MASTER_FILES = "The FBI's master files, which this tool uses, don't always match the aggregated totals the FBI publishes on its Crime Data Explorer, so counts here may differ from the FBI's published figures.";
+  const FBI_MASTER_FILES = "The FBI's master files, which Crime Index uses, don't always match the aggregated totals the FBI publishes on its Crime Data Explorer, so counts here may differ from the FBI's published figures.";
   const view = (every: boolean): { lines: string[]; rows: Row[]; agencies: Cell[]; coverage: Cell[]; population: Cell[] } => {
     const lines: string[] = [];
     if (years.length === 1) {
@@ -318,14 +326,14 @@ export function answerStateSum(plan: NibrsPlan, period: { from: string; to: stri
   if (askedCoverage) plan = withColumns(plan);
   const everyPlan: NibrsPlan = { ...plan, coverage: { ...plan.coverage, cohort: "same_agencies" } };
   const everyDelivered = deliver(everyPlan, true);
-  const everyOutcome: ShadowOutcome = { kind: "answer", plan: everyPlan, period, sql: c.query.sql, delivered: everyDelivered, stateSum: meta };
-  if (consistent) return !everySet.length ? decline(`No agency reported crimes in every month ${span}, so there are no ${CRA} for ${Where}.`)
-    : everyDelivered.contractProblems.length ? decline(NOT_YET, `answer contract: ${everyDelivered.contractProblems.join("; ")}`) : everyOutcome;
+  const everyOutcome: ShadowOutcome = explainTag("state-sum:answerStateSum.ANSWER", { kind: "answer", plan: everyPlan, period, sql: c.query.sql, delivered: everyDelivered, stateSum: meta });
+  if (consistent) return !everySet.length ? decline(`No agency reported crimes in every month ${span}, so there are no ${CRA} for ${Where}.`, undefined, "state-sum.S8")
+    : everyDelivered.contractProblems.length ? decline(NOT_YET, `answer contract: ${everyDelivered.contractProblems.join("; ")}`, "state-sum.S9") : everyOutcome;
   const delivered = deliver(plan, false);
-  if (delivered.contractProblems.length) return decline(NOT_YET, `answer contract: ${delivered.contractProblems.join("; ")}`);
+  if (delivered.contractProblems.length) return decline(NOT_YET, `answer contract: ${delivered.contractProblems.join("; ")}`, "state-sum.S10");
   const button: ShadowOption = { label: "Consistent Reporting Agencies", continuation: everyOutcome, role: "consistent_agencies", targetSource: "nibrs" };
   // No button for an empty set: "counting only the 0 Consistent Reporting Agencies" is no view (no agency reported every month of the span).
-  return { kind: "answer", plan, period, sql: c.query.sql, delivered, ...(everySet.length ? { buttons: [button] } : {}), stateSum: meta };
+  return explainTag("state-sum:answerStateSum.ANSWER_2", { kind: "answer", plan, period, sql: c.query.sql, delivered, ...(everySet.length ? { buttons: [button] } : {}), stateSum: meta });
 
   /**
    * A state or national sum by one category (coordinator 2026-11-04): each category summed over the agencies counted
@@ -340,18 +348,21 @@ export function answerStateSum(plan: NibrsPlan, period: { from: string; to: stri
     const sums2 = catRows ? sumsFromGrid(catRows) : deps.execute(`SELECT CAST(substr(period, 1, 4) AS INTEGER) AS y, g0, sum(n) AS n_all,
         coalesce(sum(n) FILTER (WHERE ori IN (SELECT ${oriRows(everySet.length ? everySet : [""])})), 0) AS n_every,
         ${incStat ? "sum(ni)" : "CAST(0 AS BIGINT)"} AS i_all,
-        ${incStat ? `coalesce(sum(ni) FILTER (WHERE ori IN (SELECT ${oriRows(everySet.length ? everySet : [""])})), 0)` : "CAST(0 AS BIGINT)"} AS i_every
+        ${incStat ? `coalesce(sum(ni) FILTER (WHERE ori IN (SELECT ${oriRows(everySet.length ? everySet : [""])})), 0)` : "CAST(0 AS BIGINT)"} AS i_every${twoDims ? ", g1" : ""}
       FROM (${grid})${arrests ? ` gr SEMI JOIN (${headerSql}) h ON h.ori = gr.ori AND h.data_year = CAST(substr(gr.period, 1, 4) AS INTEGER)
-     ` : ""} WHERE n_status IN ('VALUE', 'REPORTED_ZERO') AND g0 IS DISTINCT FROM '${NO_CATEGORY}' GROUP BY ALL ORDER BY 1, 2`);
+     ` : ""} WHERE n_status IN ('VALUE', 'REPORTED_ZERO') AND g0 IS DISTINCT FROM '${NO_CATEGORY}'${twoDims ? ` AND g1 IS DISTINCT FROM '${NO_CATEGORY}'` : ""} GROUP BY ALL ORDER BY 1, 2${twoDims ? ", 7" : ""}`);
     // The query's rows are (year, category, all, every, incidents all, incidents every); the grid's, the same (categorySumsFromGrid).
-    const sumsFor = (every: boolean) => sums2.map((r) => [r[0], r[1], every ? r[3] : r[2], every ? r[5] : r[4]]);
+    const sumsFor = (every: boolean) => sums2.map((r) => [r[0], r[1], every ? r[3] : r[2], every ? r[5] : r[4], r[6] ?? null]);
     const incOut = plan.statistics.find((x) => x.kind === "incidents");
     const deliverView = (every: boolean, p: NibrsPlan) => {
       const sums = sumsFor(every).filter((r) => keptYears.includes(Number(r[0])));
       const cats = [...new Set(sums.map((r) => r[1] as string | null))];
       const total = (y: number) => { const b = byYear.find((x) => x.year === y)!; return every ? b.every.sum : b.sum; };
       const rows: unknown[][] = [];
-      if (!yearG && keptYears.length > 1) {
+      if (twoDims) {
+        // Two attributes: a row for each pair that occurred (by year too), counts only.
+        for (const r of sums) rows.push([...(yearG ? [String(r[0])] : []), r[1], r[4], r[2], "VALUE"]);
+      } else if (!yearG && keptYears.length > 1) {
         // Several years in one table: each category summed over the years, its share of the years' total.
         const den = keptYears.reduce((a, y) => a + total(y), 0);
         for (const k of cats) {
@@ -371,7 +382,7 @@ export function answerStateSum(plan: NibrsPlan, period: { from: string; to: stri
         if ((every ? b.every.agencies : b.agencies) > 0 && !rows.some((r) => !yearG || r[0] === String(y)))
           rows.push([...(yearG ? [String(y)] : []), NO_CATEGORY, 0, "VALUE", ...(incOut ? [0, "VALUE"] : []), ...(share ? [null, "UNAVAILABLE"] : [])]);
       }
-      const columns = [...(yearG ? ["period"] : []), g, count.as, `${count.as}_status`, ...(incOut ? [incOut.as, `${incOut.as}_status`] : []), ...(share ? [share.as, `${share.as}_status`] : [])];
+      const columns = [...(yearG ? ["period"] : []), g, ...(twoDims ? [catDims[1].dimension] : []), count.as, `${count.as}_status`, ...(incOut ? [incOut.as, `${incOut.as}_status`] : []), ...(share ? [share.as, `${share.as}_status`] : [])];
       const d = deliverRows(p, period, period.to, columns, rows, statements, deps.release.id, readings);
       // The state sum's coverage, in its words (Jeff 2026-11-01), after the headline.
       const span = yearSet && yearSet.length > 1 ? `in ${yearSet.join(", ")}` : `from ${monthName(period.from)} through ${monthName(period.to)}`;
@@ -383,14 +394,14 @@ export function answerStateSum(plan: NibrsPlan, period: { from: string; to: stri
     };
     const everyPlan: NibrsPlan = { ...plan, coverage: { ...plan.coverage, cohort: "same_agencies" } };
     const everyDelivered = deliverView(true, everyPlan);
-    const everyOutcome: ShadowOutcome = { kind: "answer", plan: everyPlan, period, sql: gridSql, delivered: everyDelivered, stateSum: meta };
+    const everyOutcome: ShadowOutcome = explainTag("state-sum:answerStateSum.ANSWER_3", { kind: "answer", plan: everyPlan, period, sql: gridSql, delivered: everyDelivered, stateSum: meta });
     // (Its own span: the outer `span` is declared after byCategory() has returned, so it cannot be read here: QL-nibrs-cc6769f8d6.)
     const emptySpan = yearSet && yearSet.length > 1 ? `in ${yearSet.slice(0, -1).join(", ")} and ${yearSet[yearSet.length - 1]}` : `from ${monthName(period.from)} through ${monthName(period.to)}`;
-    if (consistent) return !everySet.length ? decline(`No agency reported crimes in every month ${emptySpan}, so there are no Consistent Reporting Agencies for ${Where}.`)
-    : everyDelivered.contractProblems.length ? decline(NOT_YET, `answer contract: ${everyDelivered.contractProblems.join("; ")}`) : everyOutcome;
+    if (consistent) return !everySet.length ? decline(`No agency reported crimes in every month ${emptySpan}, so there are no Consistent Reporting Agencies for ${Where}.`, undefined, "state-sum.S11")
+    : everyDelivered.contractProblems.length ? decline(NOT_YET, `answer contract: ${everyDelivered.contractProblems.join("; ")}`, "state-sum.S12") : everyOutcome;
     const delivered = deliverView(false, plan);
-    if (delivered.contractProblems.length) return decline(NOT_YET, `answer contract: ${delivered.contractProblems.join("; ")}`);
+    if (delivered.contractProblems.length) return decline(NOT_YET, `answer contract: ${delivered.contractProblems.join("; ")}`, "state-sum.S13");
     const button: ShadowOption = { label: "Consistent Reporting Agencies", continuation: everyOutcome, role: "consistent_agencies", targetSource: "nibrs" };
-    return { kind: "answer", plan, period, sql: gridSql, delivered, ...(everySet.length ? { buttons: [button] } : {}), stateSum: meta };
+    return explainTag("state-sum:answerStateSum.ANSWER_4", { kind: "answer", plan, period, sql: gridSql, delivered, ...(everySet.length ? { buttons: [button] } : {}), stateSum: meta });
   }
 }

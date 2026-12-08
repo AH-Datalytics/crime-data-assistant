@@ -220,17 +220,23 @@ let ran = 0;
 const deps: ShadowDeps = { places, release: { id: "test-release", firstMonth: "2017-01", lastMonth: "2026-09", asOf: "2026-10-29" },
   target: { root: "/build", builtYears: [2024] }, execute: () => { ran++; return []; } };
 const stand: FollowUpRewriter = { rewrite: () => ({ kind: "ask", why: "which place", options: [{ label: "Nashville", question: "Shoplifting in Nashville in 2024" }] }) };
-const c = shadowFollowUp(P, "there", deps, stand);
+// An agency answer with no rows is a dead decline, so this one's executor gives the agency a reported count for every month of 2024.
+const withRows: ShadowDeps = { ...deps, execute: (sql: string) => {
+  if (/SELECT count\(\*\) FROM read_parquet\([^)]*agency_month_status/.test(sql)) return [[1]];
+  if (/substr\(ym, 1, 4\) AS period/.test(sql)) return [["2024", 36, "VALUE", ""]];
+  if (/AS period/.test(sql)) return Array.from({ length: 12 }, (_, i) => [`2024-${String(i + 1).padStart(2, "0")}`, 3, "VALUE"]);
+  return [[36, "VALUE", ""]];
+} };
+const c = shadowFollowUp(P, "there", withRows, stand);
 assert.equal(c.kind, "clarify");
 assert.equal(c.rewrite, null);
 const opt = (c as Extract<typeof c, { kind: "clarify" }>).options;
 assert.deepEqual(opt.map((o) => o.label), ["Nashville"]);
 assert.ok("continuation" in opt[0] && opt[0].continuation, "the option is its complete question's own answer");
-// The baseline's ask with no options is a clarify that runs nothing: the user asks the full question.
+// A question about the earlier answer ("why did it go up?") is a labeled decline now (ruling 2026-12-04, decline-vs-clarify 121): it runs nothing.
 const before = ran, b = shadowFollowUp(P, "why did it go up?", deps);
-assert.equal(b.kind, "clarify");
-assert.equal(b.rewrite, null);
-assert.equal(ran, before, "an ask with no options runs nothing");
+assert.equal(b.kind, "decline");
+assert.equal(ran, before, "a question about the earlier answer runs nothing");
 
 // The same question sent again is a first question (follow-ups #5): its own answer or ask, never "what does this change".
 {
@@ -251,7 +257,8 @@ assert.equal(judgementOffer("fatal shootings in Chicago by year since 2020", 202
 assert.equal(judgementOffer("murders in Detroit in 2017", 2025, 2017), null, "no year before the data starts");
 const verdict = shadowFollowUp("violent crime in Detroit by year since 2020", "Is it getting better?", deps);
 assert.equal(verdict.kind, "decline");
-assert.equal((verdict as Extract<typeof verdict, { kind: "decline" }>).explanation, JUDGEMENT_SENTENCE);
+// Jeff 2026-12-04: the sentence is followed by what the offer is (or, with no offer that runs, by asking for a crime and a place).
+assert.ok((verdict as Extract<typeof verdict, { kind: "decline" }>).explanation.startsWith(JUDGEMENT_SENTENCE));
 assert.equal(JUDGEMENT_SENTENCE, "I report figures and don't judge whether they're getting better or worse.");
 
 // An age word (P120, coordinator 2026-11-16): it goes in front of the previous question's crime and person word; the person is the

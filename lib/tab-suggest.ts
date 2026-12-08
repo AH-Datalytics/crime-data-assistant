@@ -1004,7 +1004,7 @@ function scoreDataset(ds: DatasetCapabilities, intent: QueryIntent): RouteScore 
   }
   if (ds.id === "current" && intent.timeRange.start !== null && intent.timeRange.start >= 2017) {
     score += recentCurrentRange ? 4 : 2;
-    if (!why.includes("monthly")) why = "Recent monthly data from the Current Trends sample";
+    if (!why.includes("monthly")) why = "Recent monthly data from Current Trends";
   }
   // Current as default for simple recent queries — no time range, no special attributes, Part I offense
   if (ds.id === "current" && intent.timeRange.start === null && intent.requiredAttributes.length === 0 &&

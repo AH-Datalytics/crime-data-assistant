@@ -80,7 +80,7 @@ export function buildHistoricalLocalRecentChangePlan(
     explanation: `Reported violent crime in the Historical city-agency series for ${label}, comparing the two latest complete years available (${startYear} and ${endYear}).`,
     columns: ["city", `violent_${startYear}`, `violent_${endYear}`, "numeric_change", "percent_change"],
     chartConfig: null,
-    chartMeta: { source: "FBI SRS", agencyCount: 1, population: null },
+    chartMeta: { source: "FBI Historical Library", agencyCount: 1, population: null },
     guardrail: "deterministic-historical-local-recent-change",
     applied: { kind: "local-change", place: { name: candidate.name, state: candidate.state.toUpperCase() }, startYear, endYear },
   };
@@ -201,7 +201,7 @@ export function buildHistoricalCityChangeRankingPlan(
       explanation: `I can rank cities by percentage ${noun} in total violent crime, but I need a comparison period. Try "from 2015 to 2024" or another start and end year.`,
       columns: [],
       chartConfig: null,
-      chartMeta: { source: "FBI SRS", agencyCount: 0, population: null },
+      chartMeta: { source: "FBI Historical Library", agencyCount: 0, population: null },
       guardrail: "deterministic-historical-city-change-ranking",
     };
   }
@@ -276,7 +276,7 @@ export function buildHistoricalCityChangeRankingPlan(
       title: `Percent ${noun} in violent crime, ${range.startYear}-${range.endYear}`,
       yAxisLabel: "Percent change",
     },
-    chartMeta: { source: "FBI SRS", agencyCount: 0, population: null },
+    chartMeta: { source: "FBI Historical Library", agencyCount: 0, population: null },
     guardrail: "deterministic-historical-city-change-ranking",
     applied: { kind: "change-ranking", startYear: range.startYear, endYear: range.endYear, direction: dir, floor, inherited: !currentMatches || !explicitYearRange(question), limit: CITY_CHANGE_RANKING_LIMIT },
   };

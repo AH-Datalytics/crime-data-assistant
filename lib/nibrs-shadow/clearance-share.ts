@@ -10,6 +10,7 @@
  * divides by those, a share of the offenses divides by every offense (not cleared included).
  */
 import type { NibrsPlan } from "../nibrs-plan/plan";
+import { explainTag } from "./explain";
 import { compilePlan, NO_CATEGORY } from "../nibrs-plan/compile";
 import type { AnswerStatement } from "../nibrs-plan/result";
 import type { ShareSpec } from "../nibrs-question-types";
@@ -20,7 +21,7 @@ import { agencyHeaderSql, universeStates } from "./state-sum";
 import { NOT_YET } from "./wording";
 import type { ShadowDeps, ShadowOutcome } from "./answer";
 
-type Decline = (explanation: string, detail?: string) => ShadowOutcome;
+type Decline = (explanation: string, detail?: string, site?: string) => ShadowOutcome;
 /** The city agencies of the place index (ORI to "Houston, Texas"), for a ranking of cities (deps.cityShare). */
 const CITY_LABELS = new WeakMap<object, Map<string, string>>();
 function cityLabels(deps: ShadowDeps): Map<string, string> {
@@ -49,14 +50,14 @@ export function answerClearanceShare(plan: NibrsPlan, spec: ShareSpec, period: {
   const place = plan.geography.places[0];
   const words = TYPE_WORDS[spec.subset[0]];
   if (!words || (place.kind !== "state" && place.kind !== "national") || plan.measures.length < 1)
-    return decline("This isn't available: this share of clearances.");
+    return decline("This isn't available: this share of clearances.", undefined, "clearance-share.S1");
   // Several years are a row for each year, never pooled (Jeff 2026-11-22: "Virginia share of rapes cleared by exception, 2022-2025"); by state stays one year.
   const fromYear = Number(period.from.slice(0, 4)), toYear = Number(period.to.slice(0, 4));
   const years = yearSet ? [...yearSet].sort((a, b) => a - b) : Array.from({ length: toYear - fromYear + 1 }, (_, i) => fromYear + i);
   const byState = !!spec.byState && place.kind === "national";
-  if (spec.byState && !byState) return decline("This isn't available: a share by state for one state.");
+  if (spec.byState && !byState) return decline("This isn't available: a share by state for one state.", undefined, "clearance-share.S2");
   // Several years by state are a block for each year, each ranked on its own (Jeff 2026-11-22); part of a year is still declined.
-  if (byState && years.length > 1 && !(period.from.endsWith("-01") && period.to.endsWith("-12"))) return decline("This isn't available: a share by state over part of a year. Ask for whole years or one year.");
+  if (byState && years.length > 1 && !(period.from.endsWith("-01") && period.to.endsWith("-12"))) return decline("This isn't available: a share by state over part of a year. Ask for whole years or one year.", undefined, "clearance-share.S3");
   const year = years[0];
   const where = place.kind === "national" ? "the United States" : stateName(place.code);
   const when = periodWords(period.from, period.to);
@@ -67,13 +68,13 @@ export function answerClearanceShare(plan: NibrsPlan, spec: ShareSpec, period: {
   // The agencies (those with a header in the place that year) and each one's state.
   const header = deps.execute(agencyHeaderSql(deps.target.root, universeStates(place), years));
   const oris = [...new Set(header.map((r) => String(r[0])))];
-  if (!oris.length) return decline(`No agency in ${where} has a header in the data for ${when}.`);
+  if (!oris.length) return decline(`No agency in ${where} has a header in the data for ${when}.`, undefined, "clearance-share.S4");
   const stateOf = new Map(header.map((r) => [String(r[0]), postalState(String(r[3]))]));
   const sub: NibrsPlan = { ...plan, measures: [{ ...base, filters: undefined }], filters: [], transforms: [],
     groupings: [{ dimension: "time.month", unknown: "visible", absent: "show" }, { dimension: "offense.clearance_type", unknown: "visible", absent: "show" }],
     statistics: [{ kind: "count", as: "n", measure: base.as }] };
   const c = compilePlan(sub, { kind: "absolute", ...period }, { ...deps.target, agencies: oris });
-  if (c.kind === "unsupported") return decline(NOT_YET, c.reason);
+  if (c.kind === "unsupported") return decline(NOT_YET, c.reason, "clearance-share.S5");
   for (const s of c.query.statements) if (!statements.includes(s)) statements.push(s);
   // Each agency's months reported and its sum by clearance type (the grid is evaluated once).
   const both = deps.execute(`WITH g AS MATERIALIZED (${c.query.sql}),
@@ -117,7 +118,7 @@ export function answerClearanceShare(plan: NibrsPlan, spec: ShareSpec, period: {
   if (!byState && years.length > 1) {
     // A row for each year: the share, what it divides, and the agencies reporting that year; a year with nothing to divide is blank.
     const rowsY = years.map((y) => { const b = buckets.get(String(y)); const f = b && b.agencies ? figures(b) : null; return { y, b, f }; });
-    if (!rowsY.some((r) => r.f)) return decline(`No agency in ${where} reported ${crimes} in ${when}.`);
+    if (!rowsY.some((r) => r.f)) return decline(`No agency in ${where} reported ${crimes} in ${when}.`, undefined, "clearance-share.S6");
     const lines = [`${where === "the United States" ? "United States" : where} Share of ${share} (%) by Year, ${years[0]}-${years[years.length - 1]}`,
       `Each share is ${spec.denominator === "clearances" ? `the ${crime} clearances that were ${words.ofClearances}, out of all ${crime} clearances` : `the ${crimes} ${words.ofOffenses}, out of all ${crimes} reported`}, in the agencies that reported that year; the years are not added together.`,
       "Includes all agencies."];
@@ -128,20 +129,20 @@ export function answerClearanceShare(plan: NibrsPlan, spec: ShareSpec, period: {
       rowsY.map((r) => ({ key: String(r.y), value: r.f?.value ?? null, status: r.f && r.f.value !== null ? "VALUE" : "UNAVAILABLE" })), lines, statements, deps.release.id, readings,
       [{ as: "denominator", header: denomWord, cells: rowsY.map((r) => ({ value: r.f?.denominator ?? null, status: r.f ? "VALUE" : "UNAVAILABLE" })) },
         { as: "agencies", header: "Agencies reporting", cells: rowsY.map((r) => ({ value: r.b?.agencies ?? null, status: r.b?.agencies ? "VALUE" : "UNAVAILABLE" })) }]);
-    if (delivered.contractProblems.length) return decline(NOT_YET, `answer contract: ${delivered.contractProblems.join("; ")}`);
+    if (delivered.contractProblems.length) return decline(NOT_YET, `answer contract: ${delivered.contractProblems.join("; ")}`, "clearance-share.S7");
     const text = [...lines, "Source: NIBRS."];
-    return { kind: "answer", plan: planY, period, sql: c.query.sql, delivered: { ...delivered, text, headline: text[0] } };
+    return explainTag("clearance-share:answerClearanceShare.ANSWER", { kind: "answer", plan: planY, period, sql: c.query.sql, delivered: { ...delivered, text, headline: text[0] } });
   }
   if (!byState) {
     const b = buckets.get(String(year));
-    if (!b || !b.agencies) return decline(`No agency in ${where} reported crimes in ${when}.`);
+    if (!b || !b.agencies) return decline(`No agency in ${where} reported crimes in ${when}.`, undefined, "clearance-share.S8");
     const f = figures(b);
-    if (!f.denominator) return decline(`No share is given: no ${spec.denominator === "clearances" ? `${crime} clearances` : crimes} were reported in ${when}.`);
+    if (!f.denominator) return decline(`No share is given: no ${spec.denominator === "clearances" ? `${crime} clearances` : crimes} were reported in ${when}.`, undefined, "clearance-share.S9");
     const lines = [`In ${where} in ${when}, ${f.value}% ${phrase}, summed over the ${fmt(b.agencies)} agencies that reported.`, "Includes all agencies."];
     const delivered = deliverTable(plan, null, { as: "share", header: `${share} (%)` }, [{ key: null, value: f.value, status: "VALUE" }], lines, statements, deps.release.id, readings);
-    if (delivered.contractProblems.length) return decline(NOT_YET, `answer contract: ${delivered.contractProblems.join("; ")}`);
+    if (delivered.contractProblems.length) return decline(NOT_YET, `answer contract: ${delivered.contractProblems.join("; ")}`, "clearance-share.S10");
     const text = [...lines, "Source: NIBRS."];
-    return { kind: "answer", plan, period, sql: c.query.sql, delivered: { ...delivered, text, headline: text[0] } };
+    return explainTag("clearance-share:answerClearanceShare.ANSWER_2", { kind: "answer", plan, period, sql: c.query.sql, delivered: { ...delivered, text, headline: text[0] } });
   }
 
   // Cities ranked by the share (deps.cityShare): the city agencies with at least N of the crime reported that year (the only bound when N is named), or the
@@ -162,7 +163,7 @@ export function answerClearanceShare(plan: NibrsPlan, spec: ShareSpec, period: {
       kept.sort((a, z) => sign * ((a.f.value as number) - (z.f.value as number)) || z.b.offenses - a.b.offenses || a.name.localeCompare(z.name));
       shownAll.push(...(cs.limit !== null ? kept.slice(0, cs.limit) : kept));
     }
-    if (!shownAll.length) return decline(cs.minOffenses !== null ? `No ${noun.toLowerCase()} had at least ${cs.minOffenses} ${crimes} in ${when}.` : `No city of 250,000 or more reported ${crimes} in ${when}.`);
+    if (!shownAll.length) return decline(cs.minOffenses !== null ? `No ${noun.toLowerCase()} had at least ${cs.minOffenses} ${crimes} in ${when}.` : `No city of 250,000 or more reported ${crimes} in ${when}.`, undefined, "clearance-share.S11");
     const multiY = years.length > 1;
     const floorTitle = cs.minOffenses !== null ? "" : ", Population 250,000 or More";
     const lines = [`Share of ${share} (%) by ${noun}${floorTitle}, ${multiY ? `${years[0]}-${years[years.length - 1]}` : year}`,
@@ -174,9 +175,9 @@ export function answerClearanceShare(plan: NibrsPlan, spec: ShareSpec, period: {
     const delivered = multiY
       ? deliverTable2(plan2, { dimension: "geo.agency", header: noun }, { dimension: "time.year", header: "Year" }, { as: "share", header: "Share (%)" }, shownAll.map((r) => ({ k1: r.name, k2: String(r.y), value: r.f.value, status: "VALUE" })), lines, statements, deps.release.id, readings, supportsC)
       : deliverTable(plan2, { dimension: "geo.agency", header: noun }, { as: "share", header: "Share (%)" }, shownAll.map((r) => ({ key: r.name, value: r.f.value, status: "VALUE" })), lines, statements, deps.release.id, readings, supportsC);
-    if (delivered.contractProblems.length) return decline(NOT_YET, `answer contract: ${delivered.contractProblems.join("; ")}`);
+    if (delivered.contractProblems.length) return decline(NOT_YET, `answer contract: ${delivered.contractProblems.join("; ")}`, "clearance-share.S12");
     const text = [...lines, "Source: NIBRS."];
-    return { kind: "answer", plan: plan2, period, sql: c.query.sql, delivered: { ...delivered, text, headline: text[0] } };
+    return explainTag("clearance-share:answerClearanceShare.ANSWER_3", { kind: "answer", plan: plan2, period, sql: c.query.sql, delivered: { ...delivered, text, headline: text[0] } });
   }
 
   // By state (Jeff 2026-11-22): the states with an agency that reported, ranked by the share, highest first (a state with no share, nothing to divide, last);
@@ -188,7 +189,7 @@ export function answerClearanceShare(plan: NibrsPlan, spec: ShareSpec, period: {
   // "Top 5 states": only the first n of each year's ranking are shown (the reader's rank.n).
   const topN = (spec as { rank?: { n?: number | null } }).rank?.n ?? null;
   if (topN !== null && topN > 0) { const seen = new Map<number, number>(); all = all.filter((r) => { const k = (seen.get(r.y) ?? 0) + 1; seen.set(r.y, k); return k <= topN; }); }
-  if (!all.length) return decline(`No agency reported ${crimes} in ${when}.`);
+  if (!all.length) return decline(`No agency reported ${crimes} in ${when}.`, undefined, "clearance-share.S13");
   const multi = years.length > 1;
   const rankedBy = `${lowestFirst ? "ranked from the lowest share to the highest" : "ranked from the highest share to the lowest"}${topN !== null && topN > 0 ? `, the first ${topN}${multi ? " of each year" : ""} shown` : ""}`;
   const lines = [`Share of ${share} (%) by State, ${multi ? `${years[0]}-${years[years.length - 1]}` : year}`,
@@ -201,14 +202,14 @@ export function answerClearanceShare(plan: NibrsPlan, spec: ShareSpec, period: {
   if (!multi) {
     const plan2: NibrsPlan = { ...plan, statistics: stats };
     const delivered = deliverTable(plan2, { dimension: "geo.state", header: "State" }, { as: "share", header: "Share (%)" }, all.map((r) => ({ key: stateName(r.state), value: r.f.value, status: statusOf(r) })), lines, statements, deps.release.id, readings, supports);
-    if (delivered.contractProblems.length) return decline(NOT_YET, `answer contract: ${delivered.contractProblems.join("; ")}`);
+    if (delivered.contractProblems.length) return decline(NOT_YET, `answer contract: ${delivered.contractProblems.join("; ")}`, "clearance-share.S14");
     const text = [...lines, "Source: NIBRS."];
-    return { kind: "answer", plan: plan2, period, sql: c.query.sql, delivered: { ...delivered, text, headline: text[0] } };
+    return explainTag("clearance-share:answerClearanceShare.ANSWER_4", { kind: "answer", plan: plan2, period, sql: c.query.sql, delivered: { ...delivered, text, headline: text[0] } });
   }
   const plan2: NibrsPlan = { ...plan, statistics: stats, groupings: plan.groupings.some((g) => g.dimension === "time.year") ? plan.groupings : [...plan.groupings, { dimension: "time.year", unknown: "visible" as const, absent: "show" as const }] };
   const delivered = deliverTable2(plan2, { dimension: "geo.state", header: "State" }, { dimension: "time.year", header: "Year" }, { as: "share", header: "Share (%)" },
     all.map((r) => ({ k1: stateName(r.state), k2: String(r.y), value: r.f.value, status: statusOf(r) })), lines, statements, deps.release.id, readings, supports);
-  if (delivered.contractProblems.length) return decline(NOT_YET, `answer contract: ${delivered.contractProblems.join("; ")}`);
+  if (delivered.contractProblems.length) return decline(NOT_YET, `answer contract: ${delivered.contractProblems.join("; ")}`, "clearance-share.S15");
   const text = [...lines, "Source: NIBRS."];
-  return { kind: "answer", plan: plan2, period, sql: c.query.sql, delivered: { ...delivered, text, headline: text[0] } };
+  return explainTag("clearance-share:answerClearanceShare.ANSWER_5", { kind: "answer", plan: plan2, period, sql: c.query.sql, delivered: { ...delivered, text, headline: text[0] } });
 }

@@ -1547,7 +1547,7 @@ function assemble(
   if (shareRanked) {
     if (source !== "shr") {
       return decline("share-source-unsupported",
-        "I can rank cities by the share of murders committed with a firearm in the Homicide Reports tab, " +
+        "I can rank cities by the share of murders committed with a firearm in SHR, " +
         "but not in this source. Ask there, or ask for a count or a rate here.");
     }
     if (statedUnit !== null || bases.length > 0) {

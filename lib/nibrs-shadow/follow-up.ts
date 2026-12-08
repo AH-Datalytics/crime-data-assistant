@@ -62,7 +62,7 @@ export function judgementOffer(previous: string, lastCompleteYear: number, first
   return `${ucFirst(p.measures[0].text.trim())}${rate ? " rate" : ""} in ${place} in ${end} compared with ${end - 1}`;
 }
 /** A follow-up that changes the last question in no way the rules can tell (plain wording, P74). */
-export const PLACE_ASK = "I couldn't tell how this changes your last question. Ask the whole question, for example \"robberies in Denver in 2024\".";
+export const PLACE_ASK = "I couldn't tell how this changes your last question. Ask the whole question, naming a crime, a place and a timeframe.";
 
 const MONTHS = "january|february|march|april|may|june|july|august|september|october|november|december";
 /**
@@ -667,6 +667,15 @@ export const deterministicRewriter: FollowUpRewriter = {
     if (target !== null) {
       const adding = !!pp?.[1];
       const t = partsOf(`Shoplifting in ${target}`);
+      // FREEZE13 (Jeff 12-07, H3): "the same for arrests", "and property crime?" name a lone crime or arrests, not a place: the previous question's crime is replaced.
+      if (t.places.length === 0 && (/^(?:arrests?|arrest\s+rates?)$/i.test(target.trim()) || loneCrime(target.trim()))) {
+        const m = prevParts.measures[0];
+        const word0 = /^arrest/i.test(target.trim()) ? "arrests" : target.trim();
+        if (m && prevParts.measures.length === 1 && prevParts.places.length > 0 && prev.indexOf(m.text) >= 0 && m.text.toLowerCase() !== word0.toLowerCase()) {
+          const word = word0;
+          return ok(prev.replace(m.text, /^[A-Z]/.test(prev.slice(prev.indexOf(m.text))) ? ucFirst(word) : word), "the crime replaced");
+        }
+      }
       // Nothing but a place and a year: "what about Nashville by month" would drop "by month" (Codex 7b-04.1).
       if (!t.all.every((p) => ["measure", "place", "period", "filler"].includes(p.concept)) || t.measures.some((m) => m.text !== "Shoplifting") || t.places.length > 1
         || !/^(?:the\s+)?[^\d]*?(?:\s+in\s+(?:19|20)\d{2})?$|^(?:in\s+)?(?:19|20)\d{2}$/i.test(target.trim()))

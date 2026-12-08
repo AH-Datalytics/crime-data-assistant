@@ -9,6 +9,7 @@ import type { ResultTable } from "../nibrs-plan/result";
 import { fmt, fmtRate, SRS_SOURCE } from "./deliver";
 import { agencySubject, seriesTitle } from "./headline";
 import { historicalRate, type HistoricalAgency, type HistoricalAnswer, type HistoricalBuild, type HistoricalDecline } from "./historical";
+import { explainTag } from "./explain";
 
 export type StaffKind = "officers" | "civilians" | "employees";
 /** Each kind's column stem in agency_staffing, and its words ("sworn officers"). */
@@ -97,7 +98,7 @@ export function answerStaffing(kind: StaffKind, statistic: "count" | "rate", age
     rows = years.map((y) => [String(y), ...agencies.map((a) => value(a.ori, y))]);
     title = seriesTitle(years[0] === years[years.length - 1] ? String(years[0]) : `${years[0]} to ${years[years.length - 1]}`, what, "Year", where);
   }
-  return {
+  return explainTag("staffing:answerStaffing.DELIVER_HISTORICAL", {
     kind: "historical", period,
     question: { measure: `staffing:${kind}`, agencies, from, to, byYear, statistic, comparison: null, ...(extra.agencyLine ? { agencyLine: extra.agencyLine } : {}) },
     meaning: { source: "historical", places: agencies.map((a) => ({ kind: "agency" as const, name: a.name, ...(a.state ? { state: a.state } : {}) })), filters: [],
@@ -105,7 +106,7 @@ export function answerStaffing(kind: StaffKind, statistic: "count" | "rate", age
       statistic: rate ? "rate" : "count", ...(rate ? { denominator: `the agency's population as published by Crime Index, ${perWords}` } : {}) },
     delivered: { table: { columns, rows }, text: [title, ...notes, SRS_SOURCE] },
     read: { table: "agency_staffing", column: `${m.col}_${rate ? "capita" : "total"}`, release: build.release },
-  };
+  });
 }
 
 /**
@@ -117,4 +118,4 @@ const STAFF_WORDS = /\b(?:staffing|staff levels?|(?:number|numbers|count|counts|
 const NOT_STAFF = /\b(?:kill\w*|assaulted|attacked|shot|shoot\w*|murdered|injur\w*|victims?|line of duty|on duty|died|deaths?|arrest\w*|use of force|per\s+(?:(?:police|sworn)\s+)*(?:officer|cop|employee)s?|(?:against|by|on|targeting|toward|towards)\s+(?:the\s+)?(?:(?:police|sworn|civilian|uniformed|law\s+enforcement)\s+)*(?:officer|cop|employee|personnel|staff)s?|(?<!\b(?:number|numbers|count|counts|total|rate|rates|level|levels|size)\s)of\s+(?:the\s+)?(?:(?:police|sworn|civilian|uniformed|law\s+enforcement)\s+)*(?:officer|cop|employee|personnel|staff)s?)\b/i;
 export const staffingBesideWords = (question: string) => STAFF_WORDS.test(question) && !NOT_STAFF.test(question);
 /** Jeff 2026-11-11: "it should do one dataset at a time, not mix". */
-export const STAFF_MIXED_TEXT = "I answer one dataset at a time, so staffing and a crime can't be in the same question. Ask for the police staffing on its own (for example \"police officers in Memphis in 2023\"), and the crime on its own as a separate question.";
+export const STAFF_MIXED_TEXT = "I answer one dataset at a time, so staffing and a crime can't be in the same question. Ask for the police staffing on its own, and the crime on its own as a separate question.";

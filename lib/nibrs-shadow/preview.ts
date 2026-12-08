@@ -11,6 +11,7 @@
  *                   the shadow's (P22).
  */
 import type { ChartConfig } from "../types";
+import { explainTag } from "./explain";
 import { isDeferred, type ShadowOption, type ShadowOutcome } from "./answer";
 import type { ChoicePresentation, Presentation } from "../answer-contract/contract";
 import type { PlaceIndex } from "./places";
@@ -93,7 +94,7 @@ export function toPreview(o: ShadowOutcome, path: string[] = [], places?: PlaceI
   return { ...r, presentation };
 }
 function previewOf(o: ShadowOutcome, path: string[]): PreviewResponse {
-  if (o.kind === "clarify") return { kind: "clarify", about: o.about, buttons: o.options.map((x) => button(x, path)), ...(o.note ? { note: o.note } : {}) };
+  if (o.kind === "clarify") return explainTag("preview:previewOf.CLARIFY", { kind: "clarify", about: o.about, buttons: o.options.map((x) => button(x, path)), ...(o.note ? { note: o.note } : {}) });
   if (o.kind === "decline") return { kind: "decline", reason: o.reason, text: o.explanation, buttons: [...(o.alternative ? [o.alternative] : []), ...(o.more ?? [])].map((x) => button(x, path)), notBuilt: !!o.notBuilt };
   // Another source's question: the route is named (this preview runs only the NIBRS shadow and the historical file).
   if (o.kind === "route") return { kind: "decline", reason: `route:${o.source}`, text: o.explanation, buttons: [], notBuilt: false };
@@ -106,10 +107,10 @@ function previewOf(o: ShadowOutcome, path: string[]): PreviewResponse {
   const ordered = table.columns.flatMap((c) => (c.binding.kind === "grouping" && "ordered" in c && c.ordered ? [c.header] : []));
   const byColumn = exclusive === undefined ? undefined
     : Object.fromEntries(table.columns.filter((c) => c.binding.kind === "statistic").map((c) => [c.header, exclusive && (c.exclusive ?? true)]));
-  return {
+  return explainTag("preview:previewOf.ANSWER", {
     kind: "answer", columns, rows, text, period: o.period, ...(exclusive === undefined ? {} : { exclusive, exclusiveByColumn: byColumn }),
     ...(ordered.length ? { ordered } : {}),
     chart: chart ? { type: chart.kind, xAxis: chart.x, yAxis: chart.y, title: text[0] ?? "" } : null,
     buttons: o.kind === "answer" ? (o.buttons ?? []).map((x) => button(x, path)) : [],
-  };
+  });
 }

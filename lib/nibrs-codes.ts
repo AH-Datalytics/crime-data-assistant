@@ -160,6 +160,8 @@ export const LOCATION_TYPES: Record<string, string> = {
  */
 export const COMMERCIAL_LOCATION_CODES = ["02", "03", "05", "07", "08", "09", "12", "14", "17", "19", "21", "23", "24", "40", "41", "47", "55"];
 export const COMMERCIAL_LOCATION_NAMES = COMMERCIAL_LOCATION_CODES.map((c) => LOCATION_TYPES[c]);
+/** P36 (Jeff 2026-12-06): "someone they knew" is every victim-offender relationship except stranger (ST), unknown (RU) and victim was offender (VO); a victim with no relationship row stays out. */
+export const KNOWN_RELATIONSHIP_CODES = ["AQ", "BE", "BG", "CF", "CH", "CO", "CS", "EE", "ER", "FC", "FP", "FR", "GC", "GP", "HR", "IL", "NE", "OF", "OK", "PA", "SB", "SC", "SE", "SP", "SS", "XR", "XS"];
 
 export const PROPERTY_LOSS_TYPES: Record<string, string> = {
   "1": "None",
@@ -215,6 +217,9 @@ export const WEAPON_TYPES: Record<string, string> = {
   "75": "Drowning",
   "80": "Strangulation - Include Hanging",
 };
+
+/** Armed (Jeff 2026-11-24): every weapon code except unarmed (01), personal weapons (40), unknown (95) and none (99); other weapon (90) counts. */
+export const ARMED_WEAPON_CODES = ["11", "11A", "12", "12A", "13", "13A", "14", "14A", "15", "15A", "16", "17", "20", "30", "35", "50", "55", "60", "65", "70", "75", "80", "85", "90"];
 
 export const RACE_CODES: Record<string, string> = {
   W: "White",

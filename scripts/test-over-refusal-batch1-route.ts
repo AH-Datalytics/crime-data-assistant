@@ -267,7 +267,7 @@ async function main() {
   const refused = (a: Answer) => { noModelSql(a); assert.equal(a.rows.length, 0, show(a)); assert.equal(a.sql, null, show(a)); };
   const B_CASES: [string, Tab, string, RegExp[]][] = [
     ["P159 shooting limitation + proxy offer, spelling stated", "nibrs", "shootiny victimizations", [/^Read "shootiny" as "shooting"\./, /NIBRS does not track shootings as a category/, /ask for "firearm aggravated assault victims"/]],
-    ["P301 Current has no national rate; Historical pointer", "current", "Can I see national overall and violent crime rates monthly from 2016 to present", [/no national or state rate/, /Historical tab/]],
+    ["P301 Current has no national rate; Historical pointer", "current", "Can I see national overall and violent crime rates monthly from 2016 to present", [/no national or state rate/, /Historical Library/]],
     ["P019 spelling stated; the alternate-scale limitation (the column layout read as layout)", "current", "Chico California -- 2005-2024. Violent and Property cirme totals an drates per 1,000. I want columns of Year, Population, Violent Crimes, Violent crimes rate per 100,000, property crimes, property crimes rate per 1000, total part 1 crimes, total rate per 1000.", [/^Read "cirme" as "crime"; "an drates" as "and rates"\./, /I can't apply "per 1,000": rates are given per 100,000 residents/]],
     ["P367 spelling stated; drug distribution is a named not-recorded measure", "nibrs", "Posession or distribution of narcotics arrests in 2025 in Avondale Az", [/^Read "Posession" as "possession"\./, /doesn't record drug distribution or sales as its own measure \(drug possession and drug offenses are counted\)/]],
     ["P139 spelling stated; the offense breakdown reaches the compiler's no-table limitation", "nibrs", "can you break down the denver violent crime in to different catagories", [/^Read "catagories" as "categories"\./, /NIBRS has no summary table that holds violent crime offenses/, /by offense/]],
@@ -277,7 +277,7 @@ async function main() {
     ["P222 the offender-age offense share is a named unit limitation", "nibrs", "what percentage of offenses with an offender under age 18 that involve use of a firearm are the crimes of murder, robbery, and aggravated assault", [/count offenders rather than distinct incidents/]],
     ["P039 the count is read; 'ever recorded' asks which ranking", "historical", "Show me the highest 20 violent crime rates ever recorded", [/I can't rank "ever recorded" yet/, /each place's highest year/]],
     ["P064 the count is read; the Current change ranking is declined by name", "current", "10 cities with largest drops in murder from 2021 to 2025", [/couldn't build this one/]],
-    ["P339 Current does not track location types; NIBRS pointer", "current", "how many property crime happened at hotels", [/doesn't track where offenses happened/, /NIBRS tab records location types/]],
+    ["P339 Current does not track location types; NIBRS pointer", "current", "how many property crime happened at hotels", [/doesn't track where offenses happened/, /NIBRS records location types/]],
     ["P182 a chart style alone asks what to chart", "shr", "show stacked columns", [/That's a chart style\. Tell me what to count/]],
     ["P240 documents are not held", "historical", "can i see flowcharts or strategy diagrams of the VCRR factsheet or the DOJ violent crime reduction roadmap", [/doesn't record documents, diagrams or policy material/]],
     ["P078 the demographic-rate limitation", "nibrs", "do black people commit more crimes proportion wise", [/needs population denominators by race, sex or age/]],
@@ -304,15 +304,15 @@ async function main() {
     noModelSql(a);
     assert.equal(modelCalls, 0, "answered without the model");
     assert.deepEqual(a.rows.map((r) => [r.code, r.offense]), NIBRS_UCR_PROPERTY_CODES.map((c) => [c, UCR_CODES[c] ?? c]), JSON.stringify(a.rows));
-    assert.match(a.text, /NIBRS offense codes this tool counts as property crime/, a.text);
+    assert.match(a.text, /NIBRS offense codes Crime Index counts as property crime/, a.text);
   });
-  await check("P203 where to find clearance data: the metadata answer names this tool's clearance sources and the FBI's Crime Data Explorer", async () => {
+  await check("P203 where to find clearance data: the metadata answer names Crime Index's clearance sources and the FBI's Crime Data Explorer", async () => {
     const a = await ask("historical", "Where can I find more data on clearance rates");
     if (DEBUG) console.log("        " + show(a));
     noModelSql(a);
     assert.equal(modelCalls, 0, "answered without the model");
-    assert.match(a.text, /Historical tab has clearance percentages/, a.text);
-    assert.match(a.text, /NIBRS tab has clearances by method/, a.text);
+    assert.match(a.text, /Historical Library has clearance percentages/, a.text);
+    assert.match(a.text, /NIBRS has clearances by method/, a.text);
     assert.match(a.text, /cde\.ucr\.cjis\.gov/, a.text);
   });
   await check("numeric neighbors are NOT informational: a code count, a codes list plus a count, a source question plus a count", async () => {
@@ -325,7 +325,7 @@ async function main() {
       const a = await ask(tab, q);
       if (DEBUG) console.log("        NEIGHBOR " + show(a));
       noModelSql(a);
-      assert.doesNotMatch(a.text, /NIBRS offense codes this tool counts|Crime Data Explorer/, "the informational answer must not answer a numeric request: " + a.text);
+      assert.doesNotMatch(a.text, /NIBRS offense codes Crime Index counts|Crime Data Explorer/, "the informational answer must not answer a numeric request: " + a.text);
       assert.doesNotMatch(a.guardrails, /metadata-coverage-answer/, a.guardrails);
     }
   });

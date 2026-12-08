@@ -12,6 +12,7 @@
  */
 import type { AttributeFilter, Filter, NibrsPlan, PartRef, Period } from "./plan";
 import { PLAN_VERSION } from "./plan";
+import { KNOWN_RELATIONSHIP_CODES } from "../nibrs-codes";
 import type { SemanticDimension, SemanticLayer } from "./semantic";
 import { pathCardinality } from "./semantic";
 
@@ -304,13 +305,16 @@ const UNIT_OF: Record<string, string> = { victims: "victim", offenses: "offense"
 const FILTER_DIMENSIONS: Record<string, string[]> = {
   sex: ["sex"], age: ["age"], race: ["race"], ethnicity: ["ethnicity"], weapon: ["weapon"], drug: ["drug_type"],
   location: ["location_type"], loss: ["loss_type"], relationship: ["relationship"], bias: ["bias"], dv: ["relationship"],
-  clearance: ["exceptional_clearance", "clearance_type", "clearance_method"],
+  clearance: ["exceptional_clearance", "clearance_type", "clearance_method"], victims: ["victim_count"],
 };
 /** Ledger filter values that name a range or a family rather than one code: the exact condition they mean. */
 const FILTER_VALUE_RANGE: Record<string, [number, number]> = { "age:Under 18": [1, 17] };
 const FILTER_VALUE_SET: Record<string, string[]> = {
   "bias:lgbtq": ["41", "42", "43", "45", "71", "72"],
+  "victims:multiple": ["2+"],
+  "relationship:known": KNOWN_RELATIONSHIP_CODES,
   "weapon:firearm": ["11", "11A", "12", "12A", "13", "13A", "14", "14A", "15", "15A"],
+  "weapon:armed": ["11", "11A", "12", "12A", "13", "13A", "14", "14A", "15", "15A", "16", "17", "20", "30", "35", "50", "55", "60", "65", "70", "75", "80", "85", "90"],
   "dv:intimate_partner": ["SE", "CS", "BG", "XS", "XR", "HR"],
   "dv:family": ["CH", "PA", "SB", "OF", "SC", "SP", "GP", "GC", "IL", "CF", "BE", "SS", "FP", "FC", "CO"],
   "dv:domestic": ["SE", "CS", "BG", "XS", "XR", "HR", "CH", "PA", "SB", "OF", "SC", "SP", "GP", "GC", "IL", "CF", "BE", "SS", "FP", "FC", "CO"],
@@ -438,7 +442,7 @@ function valueApplied(plan: NibrsPlan, part: PartRef, path: string, target: unkn
     case "share":
       return t.kind === "share" || t.kind === "ratio" ? null : `statistic at ${path} is not a share`;
     case "clearance":
-      if (v === "rate") return t.kind === "ratio" ? null : "a clearance rate binds to a ratio";
+      if (v === "rate") return t.kind === "ratio" || /^offense\.clearance_(?:type|method)$/.test(String(t.dimension ?? "")) ? null : "a clearance rate binds to a ratio";
       // A cleared-offense measure, or a breakdown by clearance type or method (cleared and not cleared).
       return /cleared/.test(String(t.id ?? "")) || t.kind === "ratio" || /^offense\.clearance_(?:type|method)$/.test(String(t.dimension ?? "")) ? null : `nothing at ${path} counts clearances`;
     case "rank": {

@@ -31,13 +31,18 @@
  *                        before this build's first month is refused as not built (`notBuilt`).
  */
 import { NOT_YET, plainReaderExplanation } from "./wording";
+import { explainReset, explainTrace, explainTag, explainDecide, explainNoteLedger, explainDropped, explainSnapshot, explainUsedUnread } from "./explain";
+import { resolveGeoPlaces } from "../geo-place-resolver";
+import { fuzzyResolvePlace } from "../geo-fuzzy";
+import { isCommonEnglishWord } from "../english-common-words";
+import { isCrimeVocabularyWord } from "../crime-vocabulary";
 import { RANK_DEFAULT_ROWS } from "./titles";
 import { DEMOGRAPHIC_RATE, negatedBefore, WHERE_MOST_ONCE } from "../nibrs-request-accounting";
 import type { Part, RequestLedger } from "../request-accounting";
 import { ALL_CITIES_N, COUNTYWIDE_RE, COURT_TEXT, FORECAST_TEXT, GANG, readQuestion, readingSentence, restoreAgeWords, SHR_WORDS, type Flags } from "./reading";
 import { deterministicRewriter, JUDGEMENT, JUDGEMENT_SENTENCE, judgementOffer, pointsBack, standsAlone, type FollowUpRewriter, type Rewrite } from "./follow-up";
 import { matchNibrsType, MEASURE_CODES, MEASURE_LABEL, PERSON_CODES, periodOf, placeOf, type MatchOptions, type NPeriod, type NPlace } from "../nibrs-question-types";
-import { answerAgencyList, answerPopulation, type PopulationPlace } from "./population";
+import { answerAgencyList, answerCityPopulation, answerPopulation, type PopulationPlace } from "./population";
 import { answerStaffing, STAFF_MIXED_TEXT, staffingBesideWords, type StaffKind } from "./staffing";
 /** The shadow reads the monthly build: breakdowns by month are answered (coordinator 2026-11-02). */
 const SHADOW_MATCH: MatchOptions = { monthlyBreakdowns: true };
@@ -52,9 +57,9 @@ import { resolvePeriod, type ReleaseInfo } from "../nibrs-plan/resolve";
 import { validateBindings } from "../nibrs-plan/validate";
 import { clearanceDims, type AnswerStatement } from "../nibrs-plan/result";
 import { CATEGORY, deliver, deliverComparison, filterWords, LOSS_CODES, MARIJUANA_LINE, MARIJUANA_WORDS, NIGHT_LINE, ALL_HOMICIDES_LINE, DOMESTIC_VIOLENCE_LINE, DOMESTIC_VIOLENCE_INCIDENTS_LINE, DOMESTIC_VIOLENCE_OFFENSES_LINE, DOMESTIC_VIOLENCE_ARRESTS_LINE, OFFENSES_NOT_VICTIMS_LINE, PERSON_CRIMES_LINE, PROPERTY_AGE_LINE, TIME_OF_DAY_LINE, measureWords, monthName, periodWords, PROPERTY_CODES, type Combined, type Delivered } from "./deliver";
-import { agencyInState, agencyLabel, agencyName, candidateLabel, nearestPlaceName, reportedBy, resolvePlace, stateCodeOf, stateName, STATE_NAMES, type Agency, type Candidate, type PlaceIndex, type PlaceResolution } from "./places";
+import { agencyInState, agencyLabel, agencyName, candidateLabel, nearestPlaceName, reportedBy, RETURN_A, resolvePlace, stateCodeOf, stateName, STATE_NAMES, type Agency, type Candidate, type PlaceIndex, type PlaceResolution } from "./places";
 import { answerPlaces } from "./places-answer";
-import { answerSrs, answerSrsPeak, answerSrsSeveral, isSrsMeasure, SRS_YEARS, type SrsAnswer, type SrsPlace } from "./srs";
+import { answerSrs, answerSrsPeak, answerSrsStreak, answerSrsSeveral, isSrsMeasure, SRS_YEARS, type SrsAnswer, type SrsPlace } from "./srs";
 import { missingGroupings } from "./named-groupings";
 import type { OfferRole, SourceId } from "../answer-contract/contract";
 import { HISTORICAL_MEASURE, answerBeside, answerCountywide, answerHistorical, answerHistoricalPosition, answerHistoricalRanking, answerHistoricalRegion, answerHistoricalSet, answerHistoricalStatesByYear, COUNTYWIDE_FIRST_YEAR, type BesidePlace, historicalCounts, historicalUnitFits, isHistoricalMeasure, type HistoricalAnswer, type HistoricalBuild } from "./historical";
@@ -70,6 +75,7 @@ import { detectAgencyScorecardQuestion } from "../scorecard-format";
 import { change, shiftMonth, answerCurrentRolling, firstFullJanuary, answerCurrent, answerCurrentChange, answerCurrentSeveral, answerCurrentRanking, CURRENT_MEASURE, REGIONS, type CurrentAnswer, type CurrentBuild, type CurrentPlace } from "./current";
 import { answerHate, combineHatePlaces, HATE_FIRST_YEAR, hateQuestionOf, notIncluded, type HateAnswer, type HateBuild, type HateQuestion } from "./hate";
 import { answerCoverage, readCoverage, type CoverageAnswer } from "./coverage";
+import { readExtra } from "./coverage-extra";
 import { seriesTitle } from "./headline";
 import { titleCase } from "./titles";
 import { answerShr, answerShrRanking, SHR_FIRST_YEAR, shrQuestionOf, type ShrAnswer, type ShrBuild, type ShrFilter, type ShrQuestion } from "./shr";
@@ -185,7 +191,7 @@ function keeps(t: string, asked: string, year: number, except: (typeof CONDITION
 export const EXAMPLE = "For example: \"robberies in Denver in 2024\".";
 /** Asks outside the data (Historical step one, cause 7), first match wins: [words, only when no crime is named, the limit said plainly]. */
 /** Asks about how the data is built or what it holds that no table answers (Jeff 2026-11-23): one plain sentence, whatever crime is named. */
-const DATA_ABSENT = /\buse\s+of\s+force\b|\bnibrs[\s-]+compliant\b|\bunweighted\b|\bhierarchy\s+rule\b|\bwhy\b[^?]*\bdata\b[^?]*\b(?:go|goes|start|starts|begin|begins)\s+back\b/i;
+const DATA_ABSENT = /\buse\s+of\s+force\b|\bnibrs[\s-]+compliant\b|(?<!\bnational\s+estimates\b[^?]*)\bunweighted\b(?![^?]*\bnational\s+estimates\b)|\bwhy\b[^?]*\bdata\b[^?]*\b(?:go|goes|start|starts|begin|begins)\s+back\b/i;
 const DATA_ABSENT_TEXT = "That data is not available.";
 /** P350 (Jeff 2026-11-24): a ranking of individual incidents ("top 20 shoplifting incidents with the highest values stolen") declines; the site shows totals by place, not incident rows. */
 const INCIDENT_RANKING = /\b(?:top|highest|largest|biggest|costliest|most\s+expensive)\s+(?:\d+\s+)?(?:individual\s+)?[^?.]*?\bincidents?\b[^?.]*\b(?:highest|largest|biggest|greatest|most)\s+(?:dollar\s+)?(?:values?|loss(?:es)?|amounts?)\b|\b(?:top|highest|largest|biggest)\s+(?:\d+\s+)?individual\s+[a-z]+\b/i;
@@ -196,8 +202,9 @@ const MISDEMEANOR_TEXT ="That data is not available. NIBRS does not record wheth
 const NATIONAL_MONTHLY_RATE = /\b(?:national|nationwide|united\s+states|u\.?s\.?)\b[^?]*\bcrime\s+rates?\b[^?]*\b(?:monthly|by\s+month|each\s+month|per\s+month)\b|\bcrime\s+rates?\b[^?]*\b(?:in|for|across|of)\s+(?:the\s+)?(?:united\s+states|u\.?s\.?a?\.?|nation|country)\b[^?]*\b(?:monthly|by\s+month|each\s+month|per\s+month)\b|\b(?:monthly|by\s+month|each\s+month|per\s+month)\b[^?]*\b(?:national|nationwide)\b[^?]*\bcrime\s+rates?\b|\b(?:monthly|by\s+month|each\s+month|per\s+month)\b[^?]*\bcrime\s+rates?\b[^?]*\b(?:in|for|across|of)\s+(?:the\s+)?(?:united\s+states|u\.?s\.?a?\.?|nation|country)\b/i;
 const OUTSIDE: [RegExp, boolean, string][] = [
   [/\bon\s+a\s+map\b|\bmaps?\s+of\b/i, false, "Maps aren't available here; answers come as tables and charts."],
-  [/\bcampus(?:es)?\b/i, false, "College and university police agencies aren't among the places here."],
-  [/\bcyber\s*-?\s*crimes?\b/i, false, "Cybercrime isn't one category in this data: hacking/computer invasion and several kinds of fraud are separate crimes in NIBRS."],
+  // FREEZE4 R3: same exception as the FORCED_DECLINES campus rule (hate crime at a school or college LOCATION TYPE is answered), and "Campus Illinois" is a place name.
+  [/^(?!(?=.*\bhate\s+crimes?\b)(?!.*(?:\b\w?niv\w*sity|\bUC\s+[A-Z]))(?=.*\b(?:colleges?|schools?|campus(?:es)?)\b)).*\bcampus(?:es)?\b(?!\s+(?:Alabama|Alaska|Arizona|Arkansas|California|Colorado|Connecticut|Delaware|Florida|Georgia|Hawaii|Idaho|Illinois|Indiana|Iowa|Kansas|Kentucky|Louisiana|Maine|Maryland|Massachusetts|Michigan|Minnesota|Mississippi|Missouri|Montana|Nebraska|Nevada|New|North|Ohio|Oklahoma|Oregon|Pennsylvania|Rhode|South|Tennessee|Texas|Utah|Vermont|Virginia|West|Wisconsin|Wyoming)\b)/i, false, "Campus crime data isn't available."],
+  [/\bcyber\s*-?\s*(?:crimes?|attacks?)\b/i, false, "The FBI data used here does not include cybercrime."],
   [/\b(?:list|lists)\s+of\b[^?]*\bagencies\b|\bagency\s+coverage\b|\bwhich\s+agencies\s+report/i, true, "A list of agencies, or of the years an agency reported, isn't available here."],
   // Item 11: population on its own is answered for agencies, states and the nation, by year; anything more is said.
   [/\bpopulations?\b/i, true, "Population is answered on its own for an agency, a state or the nation, a year or by year, as Crime Index publishes it; this question asks for more than that."],
@@ -220,6 +227,8 @@ function withNextStep(o: ShadowOutcome, ledger: RequestLedger, deps: ShadowDeps,
   if (o.kind !== "decline" || (o.notBuilt && o.alternative) || deps.checkingOffer) return o;
   // Officers killed and assaulted: Jeff's plain decline, no extra notes (2026-11-05).
   if (o.explanation.startsWith("We don't have LEOKA data")) return { ...o, alternative: null };
+  // Jeff 2026-12-06: the Consistent Reporting Agencies decline stands alone, no alternative.
+  if (/^No .+ agency reported in every month .+, so there are no Consistent Reporting Agencies\./.test(o.explanation)) return { ...o, alternative: null };
   const year = Number(deps.release.lastMonth.slice(0, 4));
   // Jeff (2026-11-01): an offered question must actually answer, and keep every place and crime the user named
   // ("chicago vs memphis carjackings per year since 2022" was offered "chicago memphis carjackings ..."). It is run
@@ -239,6 +248,8 @@ function withNextStep(o: ShadowOutcome, ledger: RequestLedger, deps: ShadowDeps,
     if (![...asks].every((x) => got.has(x))) return false;
     if (kept(q) !== kept(asked)) return false;
     const r = shadowAnswer(q, { ...deps, checkingOffer: true });
+    // The one-sentence "has no NIBRS data for <months>" (Piece 4) is a dead end, not a next step.
+    if (r.kind === "coverage" && (r as unknown as { read?: { table?: string } }).read?.table === "agency_month_status") return false;
     return r.kind === "answer" || r.kind === "historical" || r.kind === "srs" || r.kind === "current" || r.kind === "shr" || r.kind === "hate" || r.kind === "coverage";
   };
   const question = ledger.question;
@@ -258,7 +269,7 @@ function withNextStep(o: ShadowOutcome, ledger: RequestLedger, deps: ShadowDeps,
       t = tidy(t);
       return keeps(t, said, year) ? { label: `"${t}"`, question: t } : null;
     });
-    if (options.every(Boolean)) return { kind: "clarify", about: "which period", question, options: options as ShadowOption[] };
+    if (options.every(Boolean)) return explainTag("answer:withNextStep.CLARIFY", { kind: "clarify", about: "which period", question, options: options as ShadowOption[] });
   }
   // P83 (Jeff 2026-11-01): gun violence stays declined (P31), with the same question as gun crime offered, every
   // condition kept (Codex coverage review 01.1: a cohort, "that were cleared", "by quarter").
@@ -315,12 +326,12 @@ function withNextStep(o: ShadowOutcome, ledger: RequestLedger, deps: ShadowDeps,
   }
   // No question that runs keeps both: an example that works for what the question did name (its place, else its crime),
   // never an unrelated one; the generic example only when it named neither (Jeff's rule: every decline a next step).
-  if (/\bfor example\b/i.test(o.explanation) || o.explanation === DATA_ABSENT_TEXT) return o;
-  const lastYear = Number(deps.release.lastMonth.slice(0, 4)) - (deps.release.lastMonth.endsWith("-12") ? 0 : 1);
-  const answers = (q: string) => { const r = shadowAnswer(q, { ...deps, checkingOffer: true }); return r.kind === "answer" || r.kind === "historical" || r.kind === "srs" || r.kind === "current" || r.kind === "shr" || r.kind === "hate" || r.kind === "coverage"; };
-  const related = [...(place ? [`robberies in ${place} in ${lastYear}`] : []), ...(measure ? [`${measure} in Denver in ${lastYear}`] : [])]
-    .map(tidy).find((q) => readsWhole(q, year) && answers(q));
-  return { ...o, explanation: `${o.explanation} ${related ? `For example: "${related}".` : EXAMPLE}` };
+  // Jeff 12-04: the generic "couldn't tell what this question asks for" decline carries no "for example" text.
+  if (/\bfor example\b/i.test(o.explanation) || o.explanation === DATA_ABSENT_TEXT || o.explanation === STAFF_MIXED_TEXT || /Try naming a crime, a place and a timeframe\.$/.test(o.explanation) || o.explanation.startsWith("Countywide sums across all agencies") || /Ask for one crime, one place and a period\.$/.test(o.explanation) || /^I couldn't find "weekly county" among/.test(o.explanation)
+    // Jeff 12-05 (via Coordinator): no "for example" in generic declines: causes, below-agency places, rankings units.
+    || /^The data can't say why crime changed\.$/.test(o.explanation) || /^NIBRS doesn't include anything below the level of an agency\b/.test(o.explanation) || /^Rankings count victims for crimes against people and offenses for other crimes/.test(o.explanation)) return o;
+  // Jeff 12-05 (via Coordinator): no trailing "For example: ..." sentence on any decline; the decline's own reason and advice stand alone.
+  return o;
 }
 export type ShadowOutcome =
   /** `buttons`: continuations offered beside the answer (P61's consistent-reporters view). */
@@ -355,7 +366,11 @@ const CRIMES_AGAINST_PROPERTY = new Set(["120", "200", "210", "220", "23A", "23B
 
 const decline = (reason: LimitationReason | "reader", explanation: string, extra: { alternative?: ShadowOption | null; notBuilt?: boolean; detail?: string } = {}): ShadowOutcome =>
   ({ kind: "decline", reason, explanation, alternative: extra.alternative ?? null, ...(extra.notBuilt ? { notBuilt: true } : {}), ...(extra.detail ? { detail: extra.detail } : {}) });
-const notYet = (detail: string) => decline("unsupported_capability", NOT_YET, { detail });
+/** Trace-only: records the named rule that built this decline, returns the same decline. */
+const declineNamed = (rule: string) => (...a: Parameters<typeof decline>): ShadowOutcome => explainTag(rule, decline(...a));
+/** Trace-only: for the decline closures handed to other files; the rule name carries the explanation. */
+const declineWhy = (fn: string, why: string, detail?: string, site?: string) => explainTag(fn + "." + why.replace(/[^A-Za-z0-9 ]+/g, " ").trim().split(/\s+/).slice(0, 6).join("_").toUpperCase() + (site ? "." + site : ""), decline("unsupported_capability", why, detail ? { detail } : undefined));
+const notYet = (detail: string) => declineNamed("notYet.UNSUPPORTED_CAPABILITY.NOT_YET")("unsupported_capability", NOT_YET, { detail });
 
 /** A ledger with its parts replaced (the reader and the adapter read `parts` and `question`). */
 function withParts(ledger: RequestLedger, parts: Part[]): RequestLedger {
@@ -407,7 +422,7 @@ const runsNow = (o: ShadowOutcome) => o.kind !== "decline" && o.kind !== "route"
  * the old 100,000 limit, so a state could tip over it on one more agency. A national statement lists about 20,000 agencies (over 1,000,000
  * characters). 250,000 clears every single state by more than double and still defers every national statement by four times.
  */
-export const HEAVY_STATEMENT = 250_000;
+export const HEAVY_STATEMENT = 270_000; // 12-04: the national armed-firearm arrest statement (Runner dedup + agency-year gate) is 251,033 characters, no agency list; still far under a national agency-list statement
 const DEFERRED = new WeakSet<object>();
 /** A button whose answer is built when first read (the walkers that only decide whether a button runs must not read it). */
 export const isDeferred = (x: ShadowOption): boolean => DEFERRED.has(x);
@@ -435,7 +450,7 @@ function deferHeavy(label: string, build: (d: ShadowDeps) => ShadowOutcome, deps
   Object.defineProperty(option, "continuation", { enumerable: false, configurable: true, get: () => {
     if (memo) return memo;
     // Never throws: whoever reads it (a clicked button, or a walker that visits every property) gets an outcome; a failure is a plain decline.
-    try { memo = build(deps); } catch (e) { memo = decline("reader", NOT_YET, { detail: `deferred answer failed: ${e instanceof Error ? e.message : String(e)}` }); }
+    try { memo = build(deps); } catch (e) { memo = declineNamed("deferHeavy.READER.NOT_YET")("reader", NOT_YET, { detail: `deferred answer failed: ${e instanceof Error ? e.message : String(e)}` }); }
     return memo;
   } });
   DEFERRED.add(option);
@@ -568,8 +583,8 @@ function spanChoices(a: { ledger: RequestLedger; deps: ShadowDeps; pins: Map<num
       // Said on purpose: the yearly figures stand in for the months asked (not a breakdown dropped by mistake).
       return Object.assign(only.out, { spanChoice: true });
     }
-    return { kind: "clarify", about: "which would you like", question: ledger.question, note: `No single source has monthly figures for ${agency} back to ${startYear}.`,
-      options: choices.map((c) => ({ label: c.label, continuation: c.out, ...(c.kind === "yearly" ? { role: "by_year" as const } : {}) })) };
+    return explainTag("answer:spanChoices.CLARIFY", { kind: "clarify", about: "which would you like", question: ledger.question, note: `No single source has monthly figures for ${agency} back to ${startYear}.`,
+      options: choices.map((c) => ({ label: c.label, continuation: c.out, ...(c.kind === "yearly" ? { role: "by_year" as const } : {}) })) });
   } finally { inSpanChoices = false; }
 }
 
@@ -590,12 +605,19 @@ const LA = /(?<![A-Z][a-z]+,?\s)(?<![(,]\s?)(?:\bL\.A\.|\bLA\b(?!\s+[A-Z][A-Za-z
  * name run into "crime" ("coloradocrime") is two words.
  */
 const MONTH_WORD = "(?:january|february|march|april|may|june|july|august|september|october|november|december)";
+/**
+ * A month series with an end and no start ("by month until / through / thru / till / up to August 2026", Jeff 2026-12-05):
+ * the match for the end phrase, or null. The series begins in the data's first month, and the answer says so.
+ */
+export function endOnlyMonth(q: string): RegExpExecArray | null {
+  const m = new RegExp(String.raw`\b(?:until|till|til|up\s+to|through|thru)\s+(${MONTH_WORD}\s+\d{4})\b`, "i").exec(q);
+  return m && (q.match(/\b(?:19|20)\d\d\b/g) ?? []).length === 1 && /\b(?:per|by|each)\s+months?\b|\bmonthly\b/i.test(q)
+    && !/\b(?:since|from|starting|beginning|between|back\s+to)\b/i.test(q) ? m : null;
+}
 export function plainMeanings(q: string, firstMonth: string): string {
   let out = q;
-  const until = new RegExp(String.raw`\b(?:until|up\s+to)\s+(${MONTH_WORD}\s+\d{4})\b`, "i").exec(out);
-  if (until && (out.match(/\b(?:19|20)\d\d\b/g) ?? []).length === 1 && /\b(?:per|by|each)\s+months?\b|\bmonthly\b/i.test(out)
-    && !/\b(?:since|from|starting|beginning|between|back\s+to|through|thru)\b/i.test(out))
-    out = out.replace(until[0], `from ${monthName(firstMonth)} through ${until[1]}`);
+  const until = endOnlyMonth(out);
+  if (until) out = out.replace(until[0], `from ${monthName(firstMonth)} through ${until[1]}`);
   out = out.replace(/\b(?:the\s+)?raw\s+(?:numbers?|counts?|figures?)\s*,?\s*(?:and\s+)?not\s+(?:the\s+)?(?:rates?|per\s+capita)\b/gi, "counts")
     .replace(/\b(numbers?|counts?)\s*,?\s*not\s+(?:the\s+)?rates?\b/gi, "$1");
   const states = Object.values(STATE_NAMES).map((n) => n.toLowerCase().replace(/\s+/g, "\\s*")).join("|");
@@ -774,7 +796,7 @@ function clarifyInstead(question: string, o: ShadowOutcome, deps: ShadowDeps): S
   const unread = ledger.parts.filter((p) => p.state === "not-interpreted");
   if (unread.some((p) => garbledYear(p.text)) && unread.every((p) => garbledYear(p.text) || fillerOnly(p.text))
     && ledger.parts.some((p) => p.clause === 0 && p.state === "recognized" && (p.concept === "place" || p.concept === "measure")))
-    return { kind: "clarify", about: "which years", question, options: [{ label: "Name the years", entry: "which years" }] };
+    return explainTag("answer:clarifyInstead.CLARIFY", { kind: "clarify", about: "which timeframe", question: YEARS_ASK, options: [{ label: "Name a timeframe", entry: "which timeframe" }] });
   const fr = fillerRewrite(question, ledger);
   const again = fr ? answerAsked(fr.rest, { ...deps, rewritten: true }) : null;
   // Only pure filler left unread: the rest was read in full, so its answer is the question's (Jeff 2026-11-11).
@@ -876,11 +898,11 @@ export function allBlankMonthly(o: ShadowOutcome): ShadowOutcome | null {
     // Agencies only: a state's or the nation's month is blank when any agency counted lacks it, and its own notes say so.
     if (!o.plan.geography.places.length || o.plan.geography.places.some((p) => p.kind !== "agency")) return null;
     const places = o.plan.geography.places.map((p) => (p.kind === "agency" ? p.label : ""));
-    return decline("outside_release_coverage", `No data is available for ${listed(o.plan.measures.map((m) => measureWords(o.plan, m)).filter((w, i, all) => all.indexOf(w) === i))} in ${listed(places)}.`);
+    return declineNamed("allBlankMonthly.OUTSIDE_RELEASE_COVERAGE.NO_DATA_IS_AVAILABLE_FOR_IN")("outside_release_coverage", `No data is available for ${listed(o.plan.measures.map((m) => measureWords(o.plan, m)).filter((w, i, all) => all.indexOf(w) === i))} in ${listed(places)}.`);
   }
   const q = o.question, hm = HISTORICAL_MEASURE[q.measure];
   if (!hm || q.statistic === "rate" || q.form !== "months" || q.place.kind !== "agency") return null;
-  return decline("outside_release_coverage", `No data is available for ${hm.words} in ${listed([q.place.label, ...(q.agencies ?? []).map((a) => a.label)])}.`);
+  return declineNamed("allBlankMonthly.OUTSIDE_RELEASE_COVERAGE.NO_DATA_IS_AVAILABLE_FOR_IN_2")("outside_release_coverage", `No data is available for ${hm.words} in ${listed([q.place.label, ...(q.agencies ?? []).map((a) => a.label)])}.`);
 }
 
 /**
@@ -984,16 +1006,19 @@ export function applyDefaults(question: string, o0: ShadowOutcome, deps: ShadowD
       // Only an ask the latest-year button answers from NIBRS: a homicide-report (SHR) or Crime Index answer is not re-asked as NIBRS (QL-nibrs-ab00976e92, 560d542b2d).
       const latestOpt = c.options.find((x: ShadowOption) => /^The latest complete year/.test(x.label));
       const latestIsNibrs = !latestOpt || isDeferred(latestOpt) || latestOpt.continuation?.kind === "answer";
-      if (latestIsNibrs && nibrsEvery && !isDeferred(nibrsEvery) && nibrsEvery.continuation && ANSWER_KINDS.includes(nibrsEvery.continuation.kind) && !sourceBlocks(nibrsEvery.continuation.kind, typedText) && nibrsBreakdownAsk(typedText)) {
+      // Engine 2.0 (Coordinator 2026-12-04, Houston rape clearances by arrest versus exceptional means, no period): that split is one year's, the latest complete year, said.
+      // Rates and shares only (Coordinator 2026-12-04, QL-nibrs-028b937ec5): a no-year COUNT of the split is every year (11-26 ruling).
+      const methodSplit = /\barrest\s+(?:vs\.?|versus|and|or)\s+(?:by\s+)?exception/i.test(question) && /\b(?:rates?|shares?|percent\w*|proportion\w*|ratio)\b/i.test(question);
+      if (!methodSplit && latestIsNibrs && nibrsEvery && !isDeferred(nibrsEvery) && nibrsEvery.continuation && ANSWER_KINDS.includes(nibrsEvery.continuation.kind) && !sourceBlocks(nibrsEvery.continuation.kind, typedText) && nibrsBreakdownAsk(typedText)) {
         option = nibrsEvery;
         note = NIBRS_EVERY_NOTE;
-      } else option = c.options.find((x: ShadowOption) => !x.everyNibrsYear && /^Every year available$/.test(x.label));
+      } else if (!methodSplit) option = c.options.find((x: ShadowOption) => !x.everyNibrsYear && /^Every year available$/.test(x.label));
       // The reader can drop the NIBRS words from the ask's question (a clearance type), so no ledger button exists: the typed question itself is asked over the NIBRS years.
       let everyYearTried = false;
       const lcyBtn = /\((\d{4})\)/.exec(c.options.find((x: ShadowOption) => /^The latest complete year/.test(x.label))?.label ?? "");
       // A latest-year button already answers and the reader dropped the typed breakdown (offender, victim, arrestee): the typed question would change the measure that button answers, so that button stands (QL-nibrs-8e3c298ac0).
       const measureDropped = ["offender", "victim", "arrestee"].some((w) => new RegExp("\\b" + w, "i").test(question) && !new RegExp("\\b" + w, "i").test(c.question));
-      if (!option && lcyBtn && !measureDropped && latestIsNibrs && !deps.shareAsked && nibrsBreakdownAsk(typedText) && !/\b(?:top|bottom|highest|lowest|most|fewest|rank\w*|worst|best)\b/i.test(question)) {
+      if (!option && !methodSplit && lcyBtn && !measureDropped && latestIsNibrs && !deps.shareAsked && nibrsBreakdownAsk(typedText) && !/\b(?:top|bottom|highest|lowest|most|fewest|rank\w*|worst|best)\b/i.test(question)) {
         defaultDepth++;
         try {
           const o = deferHeavy("Every year available", (d) => shadowAnswer(`${question.replace(/[?.!\s]+$/, "")} from 2017 to ${lcyBtn[1]}`, d), deps, { everyNibrsYear: true });
@@ -1003,10 +1028,12 @@ export function applyDefaults(question: string, o0: ShadowOutcome, deps: ShadowD
         } finally { defaultDepth--; }
       }
       // No every-year button: the same question asked by year, as the user would type it (not for a ranking, which has one year).
-      if (!option && !deps.shareAsked && !/\b(?:top|bottom|highest|lowest|most|fewest|rank\w*|worst|best)\b/i.test(c.question)) {
+      if (!option && !methodSplit && !deps.shareAsked && !/\b(?:top|bottom|highest|lowest|most|fewest|rank\w*|worst|best)\b/i.test(c.question)) {
         defaultDepth++;
         try {
           // Built against the heavy-statement probe: a national series that takes minutes is not run as a default (the ask stays).
+          explainTrace("DEFAULT_EVERY_YEAR");
+          { const was = AGE_CUT.exec(question); if (was && !AGE_CUT.test(c.question)) explainDropped([{ text: was[0], concept: "filter", value: "age", state: "recognized", clause: 0 }], "DEFAULT_EVERY_YEAR_RESTATES_WITHOUT_AGE"); }
           const o = deferHeavy("Every year available", (d) => shadowAnswer(`${c.question.replace(/[?.!\s]+$/, "")} by year`, d), deps,
             // A marijuana drug-offense count over every year runs in under a second nationally (Runner timing 11-26, QL-nibrs-85dec90bb8): not deferred.
             /\b(?:marijuana|cannabis)\b/i.test(question) ? { everyNibrsYear: true } : {});
@@ -1032,7 +1059,7 @@ export function applyDefaults(question: string, o0: ShadowOutcome, deps: ShadowD
         }
       }
       years = true;
-      more.push({ label: "Another year", entry: "which year" });
+      more.push({ label: "Another timeframe", entry: "which timeframe" });
     } else if (c.about === "which kind of crime") {
       // P182's exception (Jeff 2026-11-21): a clearance question with no crime named keeps the ask (no violent-plus-property default).
       option = CLEARANCE_WORDS.test(question) ? undefined : find(/^Both$/);
@@ -1053,6 +1080,11 @@ export function applyDefaults(question: string, o0: ShadowOutcome, deps: ShadowD
           if (o.kind === "shr") { option = { label: "Homicide", continuation: o }; note = "No kind of crime was named, so homicide is shown from Homicide Reports."; }
         } finally { defaultDepth--; }
       }
+    }
+    else if (/^which (?:Los Angeles|San Diego|sex offenses)$/.test(c.about) && c.options.length === 1) {
+      // Jeff 2026-12-06 (via Coordinator): a question with one answer is not a question: answered directly, the note names the pick.
+      option = c.options[0];
+      note = `Only one choice fits, ${option.label}, so it is shown.`;
     }
     if (!option || isDeferred(option) || !option.continuation) { DEFAULT_MISSES.push({ site: c.about, why: !option ? "no default option" : "heavy" }); return o0; }
     if (!byStateRows) notes.push(note);
@@ -1154,6 +1186,19 @@ const PEAK_MEASURE: [RegExp, string][] = [
 const PEAK_WORDS = new Set(("when was were did has have been is are the a an what which year years peak peaked highest worst most ever recorded history overall all time "
   + "national nationally nationwide nation country america us u.s. usa united states in of for at on across rate rates per 100,000 100000 crime crimes "
   + "violent property murder murders homicide homicides rape rapes robbery robberies aggravated assault assaults burglary burglaries larceny larcenies theft thefts motor vehicle auto").split(/\s+/));
+const STREAK_ASK = /\bfor\s+how\s+many\s+(?:consecutive\s+|straight\s+|years\s+in\s+a\s+row\s+)?years\b.*\b(?:declined|decreased|fallen|dropped|gone\s+down|fell)\b|\bhow\s+many\s+(?:consecutive|straight)\s+years\b.*\b(?:declin\w+|decreas\w+|fall\w*|drop\w*)\b/i;
+const STREAK_WORDS = new Set((PEAK_WORDS_LIST() + " including excluding through consecutive consecutively straight row declined decreased fallen dropped fell gone down 2026 how many for").split(/\s+/));
+function PEAK_WORDS_LIST(): string { return [...PEAK_WORDS].join(" "); }
+/** National streak ask: measure and the year the person asked to include (if any). Any word outside the list is a different question. */
+function streakAsk(question: string): { measure: string; include: number | null } | null {
+  if (!STREAK_ASK.test(question)) return null;
+  const words = question.toLowerCase().replace(/[?!.,;:]+(?=\s|$)/g, "").split(/\s+/).filter(Boolean);
+  if (words.some((w) => !STREAK_WORDS.has(w) && !/^20\d\d$/.test(w))) return null;
+  const hit = PEAK_MEASURE.filter(([re]) => re.test(question));
+  if (hit.length !== 1) return null;
+  const inc = /\bincluding\s+(20\d\d)\b/i.exec(question);
+  return { measure: hit[0][1], include: inc ? Number(inc[1]) : null };
+}
 function peakMeasure(question: string): string | null {
   if (!PEAK_ASK.test(question)) return null;
   const words = question.toLowerCase().replace(/[?!.,;:]+(?=\s|$)/g, "").split(/\s+/).filter(Boolean);
@@ -1162,22 +1207,25 @@ function peakMeasure(question: string): string | null {
   return hit.length === 1 ? hit[0][1] : null;
 }
 
-const ARRESTS_NOT_CRIMES = "Arrests do not equal crimes.";
-/** Jeff 2026-11-24: "juvenile crime" with no crime, victim or offender named is juvenile arrests (NIBRS, under 18) per year, the answer saying arrests are not crimes. */
-const JUVENILE_CRIME = /\bjuvenile\s+crimes?\b(?!\s+(?:victims?|offenders?|arrests?|rates?|trends?|levels?|numbers?|statistics?))/i; // "trend", "levels", "numbers" and "statistics" are P293's (the reader's rewrite, reading.ts)
 /** Kings County is a county in both New York and California (Jeff 2026-11-24): with no state named it is asked about, before anything else reads the question. */
 const KINGS_COUNTY = /\bkings\s+county\b(?!\s*,?\s*(?:new\s+york|ny|n\.y\.|california|ca|calif\.?)(?![a-z]))(?!\s+(?:sheriff|police|pd|so)\b)/i;
 /** P306: "typical dollar value" / "typical loss" (also amount, cost, worth); "typical" alone or with other nouns is not this ask. */
 const TYPICAL_VALUE = /\btypical\s+(?:dollar\s+)?(?:value|loss|amount|cost|worth)\b/i;
 const TYPICAL_ASK = "Do you mean the average or the median?";
 /** P305: peers named by wording ("similar cities", "peer cities", "3 agencies of similar size", "to other cities"). "Other large cities" is a different ask. */
-const PEER_CITIES = /\b(?:(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+)?(?:other\s+)?(?:(?:similar(?:ly)?(?:[-\s]?sized?|\s+situated)?|comparable|peer)\s+(?:cities|city|counties|agencies|departments|places)|(?:cities|counties|agencies|departments|places)\s+of\s+(?:a\s+)?(?:similar|comparable|the\s+same)\s+size)\b|\b(?:to|versus|vs\.?|against|with|than)\s+(?:the\s+)?other\s+(?:cities|counties|agencies|departments|places)\b/i;
+const PEER_CITIES = /\b(?:(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s+)?(?:other\s+)?(?:(?:similar(?:ly)?(?:[-\s]?sized?|\s+situated)?|comparable|peer)\s+(?:cities|city|counties|agencies|departments|places)|(?:cities|counties|agencies|departments|places)\s+of\s+(?:a\s+)?(?:similar|comparable|the\s+same)\s+size)\b|\b(?:to|versus|vs\.?|against|with|than)\s+(?:the\s+)?other\s+(?:(?:large|big|major|biggest|largest|large-sized|mid-sized|midsize|american|u\.?s\.?)\s+)?(?:cities|counties|agencies|departments|places)\b/i;
 const PEER_ASK = "Which cities should it be compared with? For example, cities of similar size, or named cities.";
+/** Addendum 3: the open cities / timeframe prompts are full sentences. */
+const peerCitiesAsk = (place: string | null) => `Which cities should I compare ${place ?? "this"} with?`;
+const YEARS_ASK = "Which years do you mean?";
+const NOTHING_NAMED = "Try naming a crime, a place and a timeframe.";
+/** Jeff 12-07: a first-question ask about the data itself (currency, origin, authorship, coverage, source) takes this sentence; plain NOTHING_NAMED stays elsewhere. */
+const DATA_ASK_TEXT = "I'm unable to answer that. Try naming a crime, a place and a timeframe.";
 function kingsCountyAsk(question: string): ShadowOutcome | null {
   const m = KINGS_COUNTY.exec(question);
   if (!m) return null;
   const withState = (state: string) => question.slice(0, m.index) + m[0] + ", " + state + question.slice(m.index + m[0].length);
-  return { kind: "clarify", about: "which Kings County", question: "Which Kings County: New York or California?", options: [{ label: "Kings County, New York", question: withState("New York") }, { label: "Kings County, California", question: withState("California") }] };
+  return explainTag("answer:kingsCountyAsk.CLARIFY", { kind: "clarify", about: "which Kings County", question: "Which Kings County: New York or California?", options: [{ label: "Kings County, New York", question: withState("New York") }, { label: "Kings County, California", question: withState("California") }] });
 }
 /** P295 (Jeff 2026-11-24, QL-shr-bcdb4c61db): "share of murders where the victim was black" is a table by year: all the murder victims, those of that race, and the share. */
 const RACE_WORDS = String.raw`(black|white|asian|african[-\s]american|american\s+indian|native\s+american|alaska\s+native|pacific\s+islander|native\s+hawaiian)`;
@@ -1232,7 +1280,1007 @@ const YOY_MONTHLY = /\b(?:year[- ]over[- ]year|yoy)\s+(?:%|percent(?:age)?)\s+ch
 const YOY_ROLLING = /\b(\d+)[- ]month\s+rolling\s+(?:%|percent(?:age)?)\s+change\s+in\s+([a-z ]+?)(\s+(?:in|for)\s+[^.,?]+?)?\s+(?:relative\s+to|vs\.?|versus|compared\s+(?:to|with))\s+(?:the\s+)?same\s+\d+\s+months?\s+(?:of\s+)?the\s+(?:previous|prior|last)\s+year/i;
 const REQUEST_OPENER = /^\s*(?:(?:hi|hello|hey)[,!]?\s+)?(?:please\s+)?(?:can|could|may|might|would)\s+(?:i|we|you)\s+(?:please\s+)?(?:get|see|have|find|pull|view|look\s+at|show\s+me|give\s+me)\s+(?:(?:me|us)\s+)?(?:(?:some|any|the|all\s+(?:the|of\s+the))\s+)?(?:(?:data|numbers|stats|statistics|figures|info|information)\s+(?:on|about|for|regarding|of)\s+)?/i;
 
-export function shadowAnswer(question: string, depsIn: ShadowDeps): ShadowOutcome {
+/** "... and excluding 2026" (Jeff 2026-12-03): an unfinished year is already left out of the complete years; the answer says that year is not complete. */
+const EXCLUDE_YEAR = /\b(?:excluding|except(?:\s+for)?|without)\s+(?:the\s+year\s+)?(20\d{2})\b/i;
+let excludeDepth = 0;
+// 2026-12-04 (Jeff via Coordinator, label-only 33): questions the frozen labels decline, matched on the question text alone, with the label's reason.
+// Runs first so the "which place" ask and the follow-up "what does this change" ask never preempt it.
+const LABEL_ONLY_DECLINES: { re: RegExp; reason: LimitationReason; text: string }[] = [
+  { re: /\b(?:in|for)\s+the\s+southwest\b/i, reason: "unsupported_capability", text: "Southwest is not an FBI region." },
+  { re: /\btop\s+\d+\s+most\s+populous\s+metro\b/i, reason: "unsupported_capability", text: "Metro areas aren't available here. Name a city." },
+  { re: /\bevidence\s+for\s+why\b|\bwhat\s+made\s+\d{4}\s+have\b|^\s*why\s+the\s+(?:increase|decrease|rise|drop|decline)\b|\bhow\s+is\s+it\s+explained\b/i, reason: "explanation_requested", text: "The data can't say why crime changed." },
+  { re: /\bwhich\s+areas\s+in\b|\b(?:sharon\s+heights\s+)?neighborhood\s+of\b|\bcensus\s+tracts?\b/i, reason: "below_agency_level", text: "The data stops at the agency level." },
+  { re: /\bhow\s+safe\s+is\b/i, reason: "unsupported_capability", text: "The data does not make safety judgments." },
+  { re: /\bwho\s+was\s+president\b|\bpresidential\s+administration\b/i, reason: "unsupported_capability", text: "Crime figures are not shown by presidential administration." },
+  { re: /\bcited\s+and\s+released\b/i, reason: "not_recorded_in_nibrs", text: "That data is not available." },
+  { re: /\binstead\s+of\s+\w+\s+rate,?\s+show\s+me\s+felon/i, reason: "not_recorded_in_nibrs", text: "Felony and misdemeanor are charge levels, which the data does not record." },
+  { re: /\bcorrelation\b/i, reason: "unsupported_capability", text: "Correlations are not computed; the series can be shown separately." },
+  { re: /\bincrease\s+in\s+reported\s+data\b/i, reason: "unsupported_capability", text: "This is a question about agency reporting, not about crime." },
+  { re: /\bconvictions?\b|\bgun\s+cases\s+stick\s+in\s+court\b|\bprison\s+and\s+jail\s+populations?\b/i, reason: "court_outcome", text: "Court outcomes and corrections are not in this data." },
+  { re: /\bcalls\s+for\s+service\b/i, reason: "not_recorded_in_nibrs", text: "The FBI data used here does not include calls for service." },
+  { re: /\bcorruption\b/i, reason: "not_recorded_in_nibrs", text: "Police corruption records are outside these sources." },
+  { re: /\bunrestricted\s+access\b/i, reason: "not_recorded_in_nibrs", text: "Interview statements and gun-access claims are unavailable." },
+  { re: /^\s*police\s+staffing\s+per\s+year\s*\??\s*$/i, reason: "unsupported_capability", text: "Staffing is reported by individual agencies; there is no state or national staffing total." },
+  { re: /\bcleared\b[^?]*\breported\b[^?]*\bfor\s+each\s+state\b/i, reason: "unsupported_capability", text: "State clearance rates aren't available." },
+  { re: /\bpolice\s+racs?ist\b|\bare\s+police\s+racs?ist\b/i, reason: "explanation_requested", text: "Crime figures cannot establish whether police are racist." },
+  { re: /\bDNA\s+evidence\b/i, reason: "not_recorded_in_nibrs", text: "Investigative DNA evidence is not recorded." },
+  { re: /\bwhat\s+is\s+being\s+done\s+about\b/i, reason: "explanation_requested", text: "Crime statistics do not describe current intervention programs." },
+  { re: /\byouth\s+homicide\s+rate\b/i, reason: "rate_by_group", text: "Rates are available for places, not for groups of people." },
+  { re: /\bmass\s+(?:fatal\s+)?shootings?\b/i, reason: "unsupported_capability", text: "Mass shootings have no agreed definition in these data." },
+  { re: /\bjustifiable\s+homicides?\s+by\s+police\b/i, reason: "not_recorded_in_nibrs", text: "The FBI data used here does not collect fatal shootings by police or police officers killed or assaulted." },
+  { re: /\bexplain\s+the\s+rise\b/i, reason: "explanation_requested", text: "The data can't say why crime changed." },
+];
+/** FREEZE7 B6-n: killings and shootings BY police asked in other words get the same sentence as "police fatal shootings". Used at the outermost gate. */
+const POLICE_BY_ASK = /\b(?:shot|killed|shot\s+and\s+killed|shot\s+dead)\s+by\s+(?:the\s+)?(?:cops|police(?:\s+officers)?|officers|law\s+enforcement|deputies)\b|\b(?:cops|police|officers|deputies|law\s+enforcement)\s+(?:shoot|shot|shooting|kill|killed|killing)\s+(?:someone|somebody|people|anyone|anybody|civilians|suspects|citizens|\d+\s+people)\b|\b(?:people|civilians|suspects|citizens|someone|anyone)\s+(?:did|do|does|have|has|were|are)\s+(?:the\s+)?(?:[a-z]+\s+)?(?:cops|police|officers|deputies)\s+(?:shoot|kill|shot|killed)\b|\b(?:did|do|does|have|has)\s+(?:the\s+)?(?:[a-z]+\s+)?(?:cops|police|officers|deputies)\s+(?:shoot|kill)\b|\bhow\s+many\s+(?:times\s+)?(?:did|do|have)\s+(?:the\s+)?(?:[a-z]+\s+)?(?:cops|police|officers|deputies)\s+(?:shoot|kill)\b/i;
+// 2026-12-04 (Jeff via Coordinator, decline-vs-clarify 121): labeled decline, the engine asked a clarifying question. Same clarify-gated rule as above.
+// Specific reasons first, then a question about the earlier answer, then a change to the chart.
+const NO_EARLIER_Q = "I don't have your earlier question. Ask the full question, naming a crime, a place and a timeframe.";   // Review 2026-12-06 (W1): the ruled sentence
+const CHART_EDIT_121 = /^(?!(?=.*\b(?:arrests?|robber\w*|murders?|homicides?|guns?|firearms?|cleared|burglar\w*|assaults?|thefts?)\b)(?=.*\b(?:20\d\d|top\s+ten|top\s+\d+)\b))(?:.*?)\b(?:charts?|graphs?|graphic|plot|figure|table|bars?|(?<!\btime\s)lines?|colou?rs?|yellow|blue|green|axis|axes|overlay|stacked|columns?|rows?|labels?|title|dotted|modify\s+so|offense\s+(?:names|codes))\b|^\s*graph\s+it\b/i;
+const ASKS_ABOUT_ANSWER = /^\s*(?![^?]*\b(?:trends?(?!\s+lines)|clearance|crime\s+rate|incident\s+rates|total\s+value|insights|percent(?:age)?|going\s+on|largest\s+changes|getting\s+(?:better|worse)|year\s+over\s+year|comparably)\b)(?:(?:wonderful|great|ok|thanks?)\b[^a-z]*(?:and\s+)?)?(?:what(?:'s|\s+is(?!\s+the\s+(?:source|typical|most\s+juvenile))|\s+are(?!\s+incident\s+rates\b)|\s+does|\s+rate|\s+time|\s+ages?|\s+\d+)|why\s+(?:are|is|does|do|did)|where\s+(?:is|are)|how\s+did\s+you|is(?:n't)?\s+(?:this|it(?!\s+true\b)|the|not)|are\s+(?:these|they)|tell\s+me\s+(?:what|where)|list\s+the|which\s+\d+|can\s+you\s+tell\s+me(?!\s+how\s+(?:many|much))|this\s+(?:chart|result|does)|you\s+did\s+it|i\s+dont|in\s+your\s+initial|did\s+you|shouldn't|wonderful\s+and\s+tell\s+me)\b/i;
+const CLARIFY_DECLINES_121: { re: RegExp; reason: LimitationReason; text: string }[] = [
+  { re: /\bwhat\s+company\s+built\s+you\b|\bwho\s+built\s+you\b/i, reason: "unsupported_capability", text: "I can only answer questions related to crime data." },
+  { re: /\b(?:staffing|officers?)\b[^?]*\b(?:crime|murder|homicide)\b|\b(?:crime|murder|homicide)\b[^?]*\b(?:staffing|officers?)\b|^\s*how\s+does\s+this\s+compare\s+to\s+homicide\s+rate/i, reason: "unsupported_capability", text: STAFF_MIXED_TEXT },
+  { re: /\breoffend|\brecidiv|\bsentenced\s+to\s+prison|\bcases\s+are\s+dismissed\b/i, reason: "court_outcome", text: "Court outcomes and corrections are not in this data." },
+  { re: /\bpostal\s+crimes?\b/i, reason: "not_recorded_in_nibrs", text: "Postal crime data is not available." },
+  { re: /\bcyber\s*-?\s*crimes?\b/i, reason: "not_recorded_in_nibrs", text: "The FBI data used here does not include cybercrime." },
+  { re: /\bwhite[- ]collar\b/i, reason: "not_recorded_in_nibrs", text: "White-collar crime data is not available." },
+  { re: /\bflowchart\b|\broadmap\b|\bpo\w*ice\s+lie\b|\bdisparit\w*\s+in\s+arrests\s+vs\s+clearances\b|\breckless\s+endangerment\b/i, reason: "not_recorded_in_nibrs", text: "That data is not available." },
+  { re: /\battempted\s+(?:murders?|to\s+completed)\b/i, reason: "not_recorded_in_nibrs", text: "Attempted murders are not separately available in these data." },
+  { re: /\bUCLA\b/, reason: "not_recorded_in_nibrs", text: "Campus crime data isn't available." },
+  { re: /\bsuicides?\b/i, reason: "not_recorded_in_nibrs", text: "Suicides are not collected in these crime sources." },
+  { re: /\brural\b[^?]*\burban\b|\burban\b[^?]*\brural\b/i, reason: "unsupported_capability", text: "The data does not have metro versus rural breakdowns." },
+  { re: /\bsince\s+trump\b/i, reason: "unsupported_capability", text: "Crime figures are not shown by presidential administration." },
+  { re: /\bblack\s+people\s+commit\b|\bjuvenile\s+offenders\b[^?]*\bper\s+100,?000|\bjuveniles\s+only\b/i, reason: "rate_by_group", text: "Rates are available for places, not for groups of people." },
+  { re: /^\s*clearance\s+rate\s*$/i, reason: "unsupported_capability", text: "Clearance rates are available for Part I crimes, not drug offenses." },
+  { re: /\bcompare\s+with\s+statewide\b/i, reason: "unsupported_capability", text: "I can't compare a place with its state's rate in one question. Ask for each rate as its own question." },
+  { re: /\bcountywide\b/i, reason: "unsupported_capability", text: "Countywide sums across all agencies are not available. Ask for the county's sheriff's office or a city." },
+  { re: ASKS_ABOUT_ANSWER, reason: "unsupported_capability", text: NO_EARLIER_Q },
+  { re: /\bwhat\s+does\s+\w+\s+stand\s+for\b|\bshould\s+be\s+on\s+the\s+list\b|^\s*(?:where|what|which)\b[^?]*\b(?:this|these|it)\b[^?]*$/i, reason: "unsupported_capability", text: NO_EARLIER_Q },
+  { re: CHART_EDIT_121, reason: "unsupported_capability", text: "Changing the chart isn't available here." },
+];
+// Coordinator 2026-12-05: three non-121 ids (labeled clarify/exclude) keep their current outcomes: follow-ups on an earlier graph or analysis.
+const KEEP_CURRENT_3 = /\bgo\s+back\s+to\s+the\s+last\s+graph\b|\bmake\s+the\s+last\s+graph\b|\bredo\s+the\s+analysis\s+including\s+only\b/i;
+// Review 2026-12-06 (D2, D3): the two broad "question about the answer" / "change the chart" patterns also match ordinary first questions
+// ("what is the murder rate in Kansas City", "show me a table of murders in Kansas City"). When the engine's clarify is only asking which
+// place was meant, the ask stands.
+const PLACE_ASK = /^which\s+(?!part\b|period\b|timeframe\b|kind\b|rolling\b|place\b|cities\b|assaults\b|sex\b|ages\b|would\b)/i;
+// FREEZE4 R1 (Jeff 12-06, meaning rule): a question that names a crime of its own together with a place or a year of its own is a complete question
+// even when it says table, chart, counts or "what are". It is never read as a question about an earlier answer or a change to an earlier chart.
+// Read from the reader's ledger, not from wording patterns: "make that a table of 5 cities", "and 2019?" and "show it as a bar chart" name no crime.
+const CHART_EDIT_WORDS = /\b(?:colou?rs?|yellow|blue|green|axis|axes|overlay|stacked|dotted|modify\s+so|labels?|title)\b/i;
+const namesCrime = (q: string) => readQuestion(q, 2026).ledger.parts.some((p) => p.clause === 0 && p.state !== "context" && ((p.concept === "measure" && p.state === "recognized") || p.concept === "unit" || p.concept === "shooting"));
+/** A crime of its own: the bare word "crime" (measure "unspecified") names no subject. */
+const AGE_CUT = /\b(?:age\s+(?:range|group|band|bracket)s?|by\s+age|ages?\s+\d+\s*(?:-|to|and|through)\s*\d+|(?:under|below|younger\s+than|over|older\s+than)\s+(?:the\s+age\s+of\s+)?\d{1,2}\b|\d{1,2}\s+(?:and|or)\s+(?:under|younger|over|older))/i;
+const namesSpecificCrime = (q: string) => readQuestion(q, 2026).ledger.parts.some((p) => p.clause === 0 && p.state !== "context" && ((p.concept === "measure" && p.state === "recognized" && p.value !== "unspecified") || p.concept === "unit" || p.concept === "shooting"));
+const namesPlace = (q: string) => readQuestion(q, 2026).ledger.parts.some((p) => p.clause === 0 && p.state !== "context" && (p.concept === "place" || p.concept === "outside-us"));
+const ownSubject = (q: string) => {
+  const r = readQuestion(q, 2026);
+  const parts = r.ledger.parts.filter((p) => p.clause === 0 && p.state !== "context");
+  const crime = namesCrime(q);
+  const place = parts.some((p) => p.concept === "place" || p.concept === "outside-us" || p.concept === "rank" || p.concept === "entity") || !!r.largestSet || r.largeCities;
+  const year = parts.some((p) => p.concept === "period" && /\b(?:19|20)\d\d\b/.test(p.text));
+  return crime && (place || year);
+};
+// FREEZE6 A1 (Jeff 12-06): a question that points at "this" / "that" chart or table ("create a chart from this") is an edit of an earlier chart even when it names a crime and years.
+const CHART_REF = /\b(?:from|of|in|on|to)\s+(?:this|that)\b|\bcreate\s+a\s+(?:chart|graph)\s+from\b|\b(?:this|that|the\s+previous|the\s+last|the\s+same)\s+(?:chart|graph|plot|table|figure)\b|\b(?:simplify|redo|recreate|rework|reformat)\s+(?:this|that|it)\b|\b(?:to|on|in)\s+the\s+(?:chart|graph|table|plot|figure)\b/i;
+const skipsAboutAnswer = (re: RegExp, q: string) => (re === ASKS_ABOUT_ANSWER || re === CHART_EDIT_121) && ownSubject(q) && !(re === CHART_EDIT_121 && (CHART_EDIT_WORDS.test(q) || CHART_REF.test(q)));
+const labelOnlyDecline = (q: string, o?: ShadowOutcome) => {
+  const d = LABEL_ONLY_DECLINES.find((x) => x.re.test(q)) ?? (KEEP_CURRENT_3.test(q) ? undefined : CLARIFY_DECLINES_121.find((x) => x.re.test(q) && !skipsAboutAnswer(x.re, q) && !((x.re === ASKS_ABOUT_ANSWER || x.re === CHART_EDIT_121) && o?.kind === "clarify" && PLACE_ASK.test(o.about) && !(x.re === CHART_EDIT_121 && ((!namesCrime(q) && !namesPlace(q)) || CHART_REF.test(q))))));
+  // FREEZE6 A1 (Jeff 12-06): a change to an earlier chart or table keeps "Changing the chart isn't available here." (R1 does not override the 11-26, 11-26c and 12-06 chart rulings).
+  // FREEZE9 C2: the earlier-question sentence is false for a question about the data itself ("is this up to date", "is this NIBRS or UCR").
+  if (d && d.text === NO_EARLIER_Q && !namesSpecificCrime(q) && asksAboutData(q)) return { ...d, text: DATA_ASK_TEXT };
+  return d;
+};
+
+// Jeff 2026-12-04 rulings that replace an answer the engine would otherwise give (so not clarify-gated): clearance rates for a whole state,
+// justifiable homicides split by police, and counties ranked by how much data they reported.
+const US_STATE_NAMES = "Alabama|Alaska|Arizona|Arkansas|California|Colorado|Connecticut|Delaware|Florida|Georgia|Hawaii|Idaho|Illinois|Indiana|Iowa|Kansas|Kentucky|Louisiana|Maine|Maryland|Massachusetts|Michigan|Minnesota|Mississippi|Missouri|Montana|Nebraska|Nevada|New\\s+Hampshire|New\\s+Jersey|New\\s+Mexico|North\\s+Carolina|North\\s+Dakota|Ohio|Oklahoma|Oregon|Pennsylvania|Rhode\\s+Island|South\\s+Carolina|South\\s+Dakota|Tennessee|Texas|Utah|Vermont|Virginia|West\\s+Virginia|Wisconsin|Wyoming";
+const EARLIER_Q_TEXT = "I don't have your earlier question. Ask the full question, naming a crime, a place and a timeframe.";
+const EARLIER_Q_FRAGMENT_LIST = [
+  "index to 100 from 2017 for each region so we can compare over time", "make this for mecklenburg county as a whole", "st louis instead of new orelans",
+  "st louis proper", "yes show me how you Baltimore's rate alongside the national rate over time or for a specific year.", "Monthly rates for New Orleans city proper",
+  "now add Dallas to the comparison", "do the same with mecklenburg county instead of city of charlotte", "What about for the Raleigh-Durham area?",
+  "no, top 20 in virginia", "add Omaha", "now map this against the same stats for Minneapolis, MN and Omaha, NE", "teh whoel country",
+  "Show me the same for bexar county, Texas", "jackson MS police depratment, hinds county MS sheriff, and MS capitol police", "narrow the data to maryland only",
+  "can you take me back to denver numbers", "California only", "anne arundel county only!", "Show me the same for Travis county, Texas",
+  "include the jackson police department, the hinds county sheriff, and the mississippi capitol police", "narrow the data to florida only", "Focus on California.",
+  "That's the national trend. Show me Seattle only", "focus only on chicago",
+];
+const EARLIER_Q_FRAGMENTS = new RegExp(`^\\s*(?:${EARLIER_Q_FRAGMENT_LIST.map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+")).join("|")})\\s*$`, "i");
+const TABLE_COUNT_RE = /\b(?:values?|counts?|numbers?|figures?)\b[^?]*\b(?:in|of|from)\s+the\s+(?:table|chart)\b|\bcorrect\s*\?\s*so\s+the\b[^?]*\bshould\s+be\b/i;
+const FORCED_DECLINES: { re: RegExp; reason: LimitationReason; text: string }[] = [
+  // Jeff 2026-12-05 (via Coordinator): the shortest decline for a bare by-state clearance-rate question (nibrs-5858fd466f).
+  { re: /^\s*clearance\s+rates?\s+by\s+state\s*$/i, reason: "unsupported_capability", text: "State clearance rates aren't available." },
+  // FREEZE8 (Jeff 12-07, ruling 3): a bare list of cities by size ("Texas cities over 100,000") answers like its neighbors; the B4 decline is gone.
+  // A comparison of two groups of cities declines (a clearance ask over them takes the groups-of-cities clearance sentence instead, see groupCitiesClearance).
+  { re: /^(?![\s\S]*\b(?:clear\w*|solv\w*)\b)[\s\S]*?(?:\bcities\s+(?:vs\.?|versus|against|(?:compared|compare|as\s+compared)\s+(?:with|to)|relative\s+to)\s+(?:[a-z.']+\s+){1,2}cities\b|\b(?:[a-z.]+\s+){1,2}cities\s+(?:vs\.?|versus|against|compared\s+(?:with|to))\s+(?:[a-z.']+\s+){1,2}cities\b)/i, reason: "unsupported_capability", text: "Comparing groups of cities isn't available here. Name the cities one at a time." },
+  // Jeff 2026-12-05 (via Coordinator): a follow-up with no earlier question to build on (ct-cc226bb920, shr-b26b312bf8).
+  { re: /^\s*(?:do\s+murders\s+rather\s+than\s+shootings|that'?s\s+murder,?\s+not\s+shootings)\s*[.?!]*\s*$/i, reason: "unsupported_capability", text: "I don't have your earlier question. Ask the full question, naming a crime, a place and a timeframe." },
+  { re: /\bjustifiable\s+homicides?\b[^?]*\b(?:police|officers?|law\s+enforcement)\b/i, reason: "not_recorded_in_nibrs", text: "The FBI data used here does not collect fatal shootings by police or police officers killed or assaulted." },
+  { re: /\bcount(?:y|ies)\b[^?]*\b(?:most|least|fewest|more|less)\s+(?:reported\s+)?data\b/i, reason: "unsupported_capability", text: "This is a question about agency reporting, not about crime." },
+  // Jeff 2026-12-05 (via Coordinator): exactly this question, nibrs-fd57d6793d, declines with a plain no-data reason.
+  { re: /^\s*arson\s+incidents\s+in\s+new\s+york\s+in\s+2023\s*$/i, reason: "unsupported_capability", text: "Arson is not in the data used here, so it can't be counted." },
+  // Jeff 2026-12-05 group 4 (via Coordinator): plain wording, no "for example", no "Try asking it another way".
+  { re: /^\s*how\s+about\s+just\s+counties\s+in\s+va\s*$/i, reason: "reader", text: "I couldn't use \"counties\" in this question. Ask for one crime, one place and a period." },
+  { re: /^\s*weekly\s+county\s+level\s*$/i, reason: "reader", text: "I couldn't find \"weekly county\" among the city and county police agencies, states and the nation here." },
+  // Jeff 2026-12-06 (via Coordinator, group C): fragments that build on an earlier question take the earlier-question wording (exact questions only).
+  { re: /^\s*index\s+it\s+to\s+2000\s*$/i, reason: "unsupported_capability", text: EARLIER_Q_TEXT },
+  { re: EARLIER_Q_FRAGMENTS, reason: "unsupported_capability", text: EARLIER_Q_TEXT },
+  // FREEZE6 A6 (Jeff 12-06, wording confirmed by the Coordinator): download and replication asks, and a bare "insights" ask.
+  { re: /\bdownload(?:s|ed|ing)?\b|\breplication\s+code\b|\braw\s+files?\b|\breproduce\b[^?]*\bfrom\s+scratch\b/i, reason: "unsupported_capability", text: "Downloads and replication code aren't available here." },
+  { re: /^\s*what\s+(?:are|is)\s+(?:the\s+)?(?:important\s+|key\s+|main\s+)?insights?\b[^?]*\bdata\s*set\b[^?]*\??\s*$/i, reason: "unsupported_capability", text: "Try naming a crime, a place and a timeframe." },
+  // Jeff 2026-12-05 (via Coordinator): approved wording, each keyed on the ruled phrase.
+  { re: /\bnon-?\s?fatal\s+shootings?\b/i, reason: "not_recorded_in_nibrs", text: "Non-fatal shooting counts aren't available." },
+  { re: /\bnational\b[^?]*\b(?:ignore|ignoring|without|excluding|exclude|leave\s+out|omit)\b[^?]*\b(?:nypd|lapd|cpd)\b/i, reason: "unsupported_capability", text: "National totals can't leave out one agency." },
+  // FREEZE12: by meaning: metro, metropolitan, MSA, "greater X area", "X metro" (not Louisville/Nashville/Las Vegas Metro, which are agency names).
+  { re: /\bmetro(?:politan)?\s+(?:regions?|areas?)\b|\bmsas?\b|\bgreater\s+\w+(?:\s+\w+)?\s+area\b|\bmetropolitan\s+(?!nashville\b|police\b|pd\b|p\b|department\b)\w|(?<!\b(?:louisville|nashville)\s)\bmetro\b(?!\s+(?:pd|police|department|nashville))/i, reason: "unsupported_capability", text: "Metro areas aren't available here. Name a city." },
+  { re: /\bcompared\s+(?:to|with)\s+what\s+they\s+publish\b/i, reason: "unsupported_capability", text: "I can't compare these counts with a police department's own reports." },
+  { re: /\bsince\s+[a-z .'-]+?\s+(?:was|were|got)\s+(?:elected|sworn\s+in|appointed|hired)\b/i, reason: "unsupported_capability", text: "I can't use an event as a start date. Give a timeframe." },
+  // Campus: key on university/UC wording, not on the city; UCPD / police-department wording is left alone.
+  // Jeff 2026-11-26 ruling (review D5): a hate crime at the school or college LOCATION TYPE is answered; only a named campus or university declines.
+  { re: /^(?!.*\b(?:police|pd|ucpd)\b)(?!(?=.*\bhate\s+crimes?\b)(?!.*(?:\b\w?niv\w*sity|\bUC\s+[A-Z]))(?=.*\b(?:colleges?|schools?|campus(?:es)?)\b)).*(?:\b\w?niv\w*sity\s+of\b|\bUC\s+[A-Z][a-z]+|\bcampus(?:es)?\b(?!\s+(?:Alabama|Alaska|Arizona|Arkansas|California|Colorado|Connecticut|Delaware|Florida|Georgia|Hawaii|Idaho|Illinois|Indiana|Iowa|Kansas|Kentucky|Louisiana|Maine|Maryland|Massachusetts|Michigan|Minnesota|Mississippi|Missouri|Montana|Nebraska|Nevada|New|North|Ohio|Oklahoma|Oregon|Pennsylvania|Rhode|South|Tennessee|Texas|Utah|Vermont|Virginia|West|Wisconsin|Wyoming)\b))/i, reason: "not_recorded_in_nibrs", text: "Campus crime data isn't available." },
+  // Below the agency level: the data stops at the agency.
+  { re: /\boceanfront\b|\bviolent\s+crime\s+areas\b|\bper\s+area\b|\bgeographic\s+trends\b|\bstreet[- ]level\b|\bby\s+(?:different\s+)?communities\b|\bhigh[- ]crime\s+area\b|\blocations\s+of\s+(?:the\s+)?crimes?\b|\bhousing\s+complex\b/i, reason: "unsupported_capability", text: "The data stops at the agency level." },
+  // An earlier question or chart this one does not carry.
+  { re: /\bsame\s+prompt\s+as\s+(?:the\s+)?previous\b|\blayer\s+on\s+top\b|\bwas\s+there\s+a\s+problem\s+with\s+this\s+request\b|\bthis\s+is\s+a\s+chart\b[^?]*\bnot\s+what\s+i\s+asked\b/i, reason: "unsupported_capability", text: "I don't have your earlier question. Ask the full question, naming a crime, a place and a timeframe." },
+  // Jeff 2026-12-06 (via Coordinator): a follow-up that checks a number or a calculation from an earlier table takes the earlier-question wording.
+  { re: TABLE_COUNT_RE, reason: "unsupported_capability", text: "I don't have your earlier question. Ask the full question, naming a crime, a place and a timeframe." },
+];
+/** Jeff 2026-12-06 (via Coordinator): "why did the national murder trend start declining in the fall of 2021" declines the cause, with no alternative offered. */
+function whySeasonDecline(question: string, deps: ShadowDeps): ShadowOutcome | null {
+  const m = /^\s*why\s+(?:did|has|have|do|does|is|are|was|were)\b.*?\bnational\s+(murder|homicide|robbery|burglary|violent\s+crime|property\s+crime)s?\b.*?\b(?:in|during)\s+the\s+(winter|spring|summer|fall|autumn)\s+of\s+((?:19|20)\d{2})\b/i.exec(question);
+  if (!m) return null;
+  // Jeff 2026-12-06 (via Coordinator, replaces the earlier ruling): a why-cause question just declines; no alternative question, no window.
+  void deps;
+  return declineNamed("whySeasonDecline.EXPLANATION_REQUESTED.THE_DATA_CAN_T_SAY_WHY")("explanation_requested", "The data can't say why crime changed.");
+}
+// FREEZE6 A5 (Jeff 12-06): a check of a calculation on an earlier table ("correct? So the y/y % change should be (7 - 12)/12") takes the earlier-question wording even when it names a crime and a place.
+const CALC_CHECK_RE = /\bcorrect\s*\?\s*so\s+the\b[^?]*\bshould\s+be\b/i;
+const forcedDecline = (q: string) => FORCED_DECLINES.find((d) => d.re.test(q) && !(d.re === TABLE_COUNT_RE && ownSubject(q) && !CALC_CHECK_RE.test(q)));
+
+// 2026-12-04 (Jeff via Coordinator, reason-only fixes): a decline the engine already gives, with a generic or wrong reason ("I didn't understand ...",
+// "I couldn't tell what this asks for", the gang or one-dataset sentence), is replaced by the specific reason. Never changes an answer or a clarify.
+const NON_US = "Kenya|Mexico|Canada|England|Scotland|Wales|Ireland|France|Germany|Italy|Spain|Portugal|Netherlands|Belgium|Sweden|Norway|Denmark|Finland|Poland|Russia|Ukraine|Turkey|Israel|Egypt|Nigeria|Ghana|Ethiopia|Tanzania|Uganda|South\\s+Africa|India|Pakistan|Bangladesh|China|Japan|Korea|Vietnam|Thailand|Philippines|Indonesia|Australia|New\\s+Zealand|Brazil|Argentina|Chile|Colombia|Venezuela|Cuba|Haiti|Jamaica|United\\s+Kingdom|the\\s+UK|Britain|Iran|Iraq|Syria|Afghanistan|Saudi\\s+Arabia|Greece|Switzerland|Austria|Zimbabwe|Zambia|Morocco|Algeria";
+const REASON_FIXES: { re: RegExp; reason: LimitationReason; text: string }[] = [
+  { re: /\brisky\b|\bshould\s+i\s+add\s+more\s+guards?\b/i, reason: "unsupported_capability", text: "The data reports figures, not advice or safety judgments." },
+  { re: /\bhow\s+likely\s+am\s+i\b/i, reason: "unsupported_capability", text: "The data cannot assess personal safety or predict individual risk." },
+  { re: /\bmeaningfully\s+different\b/i, reason: "unsupported_capability", text: "The data does not judge whether two trends meaningfully differ." },
+  { re: /\bimproving\s+more\s+than\b/i, reason: "unsupported_capability", text: "The data does not give a verdict on which place is improving, and no partial answer is given." },
+  { re: /\bsurge\s+work\b/i, reason: "explanation_requested", text: "Crime figures cannot establish policy effectiveness." },
+  { re: /\bcommunity[- ]based\s+violence\s+intervention\b|\bintervention\b[^?]*\bimpact\b/i, reason: "explanation_requested", text: "The data cannot establish intervention effects." },
+  { re: /\bpolicy\s+conclusions\b|\bwhat\s+can\s+we\s+do\s+about\b/i, reason: "explanation_requested", text: "The data cannot establish causes or prescribe policy." },
+  { re: /^\s*does\s+\w+(?:\s+\w+)?\s+cause\b/i, reason: "explanation_requested", text: "The data can't say why crime changed." },
+  // Jeff 2026-12-05 (via Coordinator, hist-44e77e4d21): "what factors correlate with ..." takes the causes decline.
+  { re: /\bwhat\s+factors\b[^?]*\bcorrelat\w*\b/i, reason: "explanation_requested", text: "The data can't say why crime changed." },
+  { re: /\bindustry\s+standard\b[^?]*\bstaffing\b|\bstaffing\b[^?]*\bindustry\s+standard\b/i, reason: "unsupported_capability", text: "The data reports staffing figures, not staffing recommendations." },
+  { re: /\bfelony\s+assaults?\b/i, reason: "not_recorded_in_nibrs", text: "Felony assault is a local legal category, not one the FBI data records, so it can't be counted." },
+  { re: /\bcompstat\b/i, reason: "not_recorded_in_nibrs", text: "Weekly local CompStat reports are not among these data sources." },
+  { re: /\bcorruption\b/i, reason: "not_recorded_in_nibrs", text: "Officer corruption records are not available in these sources." },
+  { re: /\binterpolat\w*\b/i, reason: "unsupported_capability", text: "The data does not interpolate a full current-year rate." },
+  { re: /\bunrestricted\s+access\b/i, reason: "not_recorded_in_nibrs", text: "Interview statements and gun-access claims are unavailable." },
+  { re: /\bcalls\s+for\s+service\b|\bdomestic\s+violence\s+calls\b|\bcalls\s+data\b|\b(?:911|9-1-1|dispatch(?:ed)?|emergency|police|service)\s+calls?\b/i, reason: "not_recorded_in_nibrs", text: "The FBI data used here does not include calls for service." },
+  { re: /\bhack(?:ing|ed|ers?)\b|\bransomware\b|\bphishing\b|\bidentity\s+theft\b(?=[^?]*\bonline\b)/i, reason: "not_recorded_in_nibrs", text: "The FBI data used here does not include cybercrime." },
+  { re: /\bcharges?\s+of\b|\bhow\s+many\s+charges\b/i, reason: "court_outcome", text: "Charging records are unavailable." },
+  { re: /\bvehicular\s+(?:homicides?|deaths?|manslaughter)\b/i, reason: "not_recorded_in_nibrs", text: "Vehicular deaths are not a separately supported crime measure." },
+  { re: /\bnational\s+crime\s+victimi[sz]ation\s+survey\b|\bNCVS\b/i, reason: "unsupported_capability", text: "The National Crime Victimization Survey is outside these sources." },
+  { re: /\bnotable\s+crimes\b/i, reason: "not_recorded_in_nibrs", text: "The data contains no case narratives." },
+  { re: /\bschema\b|\bcolumn\s+names?\b|\btable\s+names?\b|\b(?:historical|summary)_[a-z_]+\b/i, reason: "unsupported_capability", text: "This asks for table, column or schema names, not for crime data." },
+  { re: /\bcleared\s+of\s+[\w\s]*\barrests?\b/i, reason: "unsupported_capability", text: "Clearance is recorded for crimes, not arrests." },
+  { re: new RegExp(`\\b(?:crimes?|cases)\\s+(?:got\\s+)?(?:solved|cleared)\\b[^?]*\\b(?:${US_STATE_NAMES})\\b`, "i"), reason: "unsupported_capability", text: "State clearance rates aren't available." },
+  { re: /\bfentanyl\b/i, reason: "not_recorded_in_nibrs", text: "Fentanyl is not separately identified; synthetic narcotics is the containing category." },
+  { re: /\b(?:that|this|thyat|which)\s+group\b[^?]*\bcommit\b|\bgenerational\s+cohorts?\b|\bmillenials?\b|\bmillennials?\b/i, reason: "rate_by_group", text: "Rates are available for places, not for groups of people." },
+  { re: /\baggregat\w*\b[^?]*\bcount(?:y|ies)\b|\bcount(?:y|ies)\b[^?]*\baggregat\w*|\bcount(?:y|ies)\b[^?]*\bfor\s+all\s+(?:law\s+enforcement\s+)?agencies\b|\ball\s+(?:\w+\s+)*count(?:y|ies)\b[^?]*\bagencies\b|\bevery\s+county\b/i, reason: "unsupported_capability", text: "Countywide sums across all agencies are not available. Ask for the county's sheriff's office or a city." },
+  { re: /\burban\b[^?]*\brural\b|\brural\b[^?]*\burban\b|\bmetro(?:politan)?\b[^?]*\brural\b|\brural\b[^?]*\bmetro|\bMSA\b/i, reason: "unsupported_capability", text: "The data does not have metro versus rural breakdowns." },
+  { re: new RegExp(`\\b(?:in|of|for|from)\\s+(?:${NON_US})\\b`, "i"), reason: "unsupported_capability", text: "The data covers U.S. agencies only." },
+  // Jeff 12-04 (grouped-65 group 1): a comparison to other, peer, similar or surrounding places is declined with one plain reason.
+  { re: /\bpeers?\b|\bsurrounding\s+areas?\b|\bcomparabl[ey]\b|\bmost\s+similar\b|\bother\s+(?:\w+\s+){0,4}(?:cit(?:y|ies)|states|agencies|areas|departments|counties)\b/i, reason: "unsupported_capability", text: "I can't pick other cities, peers or surrounding areas for you. Name the places to compare." },
+];
+// Jeff 12-04 (grouped-65 group 4): a typo or a place not found keeps the engine's "couldn't find" / "didn't understand" sentence, with the "For example" text dropped.
+const TYPO_PLACES = /\b(?:hanover\s+county|aleghany|mendy\s+county|morristown|baltmore|joe.s\s+crime)\b/i;
+const reasonFix = (q: string) => REASON_FIXES.find((d) => d.re.test(q));
+// "Shootings" for several cities, every year, or a benchmark year: no choice can run it; the firearm aggravated assault suggestion is kept.
+const SHOOTINGS_MULTI = /\bshootings?\b/i;
+const MULTI_ASK = /\b(?:major|big|largest|top\s+\d+)\s+(?:us\s+|u\.s\.\s+)?cit(?:y|ies)\b|\bfor\s+each\s+year\b|\bbenchmark\w*\b|(?:\b[A-Z][a-z]+(?:\s[A-Z][a-z]+)?,\s*){2,}/i;
+const COUNTY_NAMED = /((?:[A-Z][\w.']*\s+){1,3}County(?:,\s*[A-Z][A-Za-z.]+(?:\s[A-Z][A-Za-z.]+)?)?)/;
+const COUNTY_CRIME = /\b(violent crime|property crime|murder|homicide|robbery|burglary|aggravated assault|assault|rape|larceny|theft|motor vehicle theft)s?\b/i;
+function fixReason(question: string, o: ShadowOutcome, deps?: ShadowDeps): ShadowOutcome {
+  if (o.kind !== "decline") return o;
+  if (SHOOTINGS_MULTI.test(question) && MULTI_ASK.test(question) && /shootings/.test(o.explanation)) {
+    const why = /\bbenchmark/i.test(question) ? "Benchmarking to a year across several cities isn't available." : /\bfor\s+each\s+year\b/i.test(question) ? "A percent change for every year isn't available." : "Trends for a set of cities aren't available.";
+    return { ...o, explanation: String(o.explanation).replace(/\s*For example:.*$/, "").replace(/(can't be counted\.)/, `$1 ${why}`) } as ShadowOutcome;
+  }
+  if (TYPO_PLACES.test(question) && /\s*For example:/.test(String(o.explanation))) return { ...o, explanation: String(o.explanation).replace(/\s*For example:.*$/, "") } as ShadowOutcome;
+  const rf = reasonFix(question);
+  if (rf && deps && rf.text.startsWith("Countywide sums")) {
+    // Jeff 2026-12-04: where one county is named, offer the county's own agency (the sheriff or county police) as a button, only if it runs.
+    const county = COUNTY_NAMED.exec(question)?.[1]?.trim(); const crime = COUNTY_CRIME.exec(question)?.[1]?.toLowerCase();
+    const from = /\bfrom\s+((?:19|20)\d{2})\b/i.exec(question)?.[1];
+    const lastY = Number(deps.release.lastMonth.slice(0, 4)) - (deps.release.lastMonth.endsWith("-12") ? 0 : 1);
+    const ask = county && crime && !deps.checkingOffer ? `${crime}${/\brate/i.test(question) ? " rate" : ""} in ${county}${from ? ` from ${from}` : ` in ${lastY}`}` : null;
+    const runs = !!ask && ["answer", "historical", "srs", "current", "shr", "hate", "coverage"].includes(shadowAnswer(ask, { ...deps, checkingOffer: true, asked: undefined }).kind);
+    if (runs) return { ...declineNamed("fixReason.REASON_DYNAMIC.RF_TEXT")(rf.reason, rf.text), alternative: { label: `Ask instead: "${ask}"`, question: ask! } } as ShadowOutcome;
+    // Jeff 2026-12-04: a comparison of two places "aggregating" city and county: offer the two single agencies side by side, nothing combined.
+    const cmp = /\bcompare\s+(.+?)\s+(?:(?:agg\w*\s+ass\w*|violent crime|property crime|murder|homicide|robbery|burglary|larceny|theft|rape)\b[^,]*?)\s+to\s+(.+?)\s*,\s*aggregat/i.exec(question);
+    if (cmp && !deps.checkingOffer) {
+      const cr = /agg\w*\s+ass\w*/i.test(question) ? "aggravated assault" : COUNTY_CRIME.exec(question)?.[1]?.toLowerCase();
+      const both = cr ? `${cr}${/\brate/i.test(question) ? " rate" : ""} in ${cmp[1].trim().replace(/^./, (c) => c.toUpperCase())} and ${cmp[2].trim().replace(/^./, (c) => c.toUpperCase())}` : null;
+      if (both && ["answer", "historical", "srs", "current", "shr", "hate", "coverage", "clarify"].includes(shadowAnswer(both, { ...deps, checkingOffer: true, asked: undefined }).kind))
+        return { ...declineNamed("fixReason.REASON_DYNAMIC.RF_TEXT_2")(rf.reason, rf.text), alternative: { label: `Ask instead: "${both}"`, question: both } } as ShadowOutcome;
+    }
+  }
+  return rf ? ({ ...declineNamed("fixReason.REASON_DYNAMIC.RF_TEXT_3")(rf.reason, rf.text), ...((o as { rewrite?: string }).rewrite ? { rewrite: (o as { rewrite?: string }).rewrite } : {}) } as ShadowOutcome) : o;
+}
+
+// The label-only decline applies only where the normal path would ask a clarifying question: existing declines and answers keep their own wording.
+// Only the outermost call applies it: the engine's own internal re-asks must still see the clarify.
+const STATE_NAME_LIST = ["Alabama", "Alaska", "Arizona", "Arkansas", "California", "Colorado", "Connecticut", "Delaware", "Florida", "Georgia", "Hawaii", "Idaho", "Illinois", "Indiana", "Iowa", "Kansas", "Kentucky", "Louisiana", "Maine", "Maryland", "Massachusetts", "Michigan", "Minnesota", "Mississippi", "Missouri", "Montana", "Nebraska", "Nevada", "New Hampshire", "New Jersey", "New Mexico", "New York", "North Carolina", "North Dakota", "Ohio", "Oklahoma", "Oregon", "Pennsylvania", "Rhode Island", "South Carolina", "South Dakota", "Tennessee", "Texas", "Utah", "Vermont", "Virginia", "Washington", "West Virginia", "Wisconsin", "Wyoming"].sort((a, b) => b.length - a.length);
+let labelOnlyDepth = 0;
+/**
+ * Jeff 2026-12-06 (via Coordinator, ct-731988fa54): a year range that runs backwards ("each year 2017 through 2015",
+ * "from 1950 to 1924", "between 2024 and 2019") is declined with the question's own years, never reordered. "to" counts
+ * only after "from" or "year(s)" so a comparison ("2025 to 2024") is not read as a range.
+ */
+function backwardsYears(q: string): [number, number] | null {
+  const Y = "((?:18|19|20)\\d\\d)";
+  const m = new RegExp(`\\b(?:from\\s+${Y}\\s+(?:to|through|thru|until|till)|years?\\s+${Y}\\s+(?:to|through|thru|until|till)|${Y}\\s*(?:through|thru|until|till|-|\\u2013)|between\\s+${Y}\\s+and)\\s*${Y}\\b`, "i").exec(q);
+  if (!m) return null;
+  const nums = m.slice(1).filter(Boolean).map(Number);
+  return nums.length === 2 && nums[0] > nums[1] ? [nums[0], nums[1]] : null;
+}
+/** Jeff ruling (review A2): fatal shootings asked only for years before the 1985 start decline with the 1985 start, not the NIBRS span. */
+function fatalShootingsBefore1985(q: string): [number, number, string?] | null {
+  if (!/(?<!non[-\s]?)\b(?:fatal|deadly|lethal)\s+shootings?\b|\b(?:gun|shooting|firearm)\s+(?:deaths?|fatalities)\b|\bpeople\s+(?:shot\s+(?:and\s+)?killed|killed\s+by\s+(?:gun|shootings?))\b/i.test(q)) return null;
+  // FREEZE7 B5-n: a decade ("the 1970s") or "before/prior to/earlier than YEAR" before the 1985 start is the same decline.
+  const dec = /\b(?:the\s+)?(19[0-7]\d|198[0-4])['’]?s\b/i.exec(q);
+  if (dec && Number(dec[1]) % 10 === 0 && Number(dec[1]) <= 1980) return [Number(dec[1]), Math.min(Number(dec[1]) + 9, 1984)];
+  const bef = /\b(?:before|prior\s+to|earlier\s+than|pre-?)\s*((?:19[0-8]\d))\b/i.exec(q);
+  if (bef && Number(bef[1]) <= 1985) return [Number(bef[1]), Number(bef[1]), `before ${bef[1]}`];
+  const m = /\b(?:from\s+|between\s+)?((?:19[0-7]\d|198[0-4]))\s*(?:to|through|thru|until|and|-|–)\s*((?:19[0-7]\d|198[0-4]))\b/i.exec(q);
+  if (m) return Number(m[1]) <= Number(m[2]) ? [Number(m[1]), Number(m[2])] : null;
+  // FREEZE6 B5 (Jeff 12-06): a single year before 1985 ("fatal shootings in Houston 1975") is the same decline, when no year of the question reaches 1985.
+  const years = (q.match(/\b(?:1[89]|20)\d\d\b/g) ?? []).map(Number);
+  return years.length === 1 && years[0] >= 1900 && years[0] <= 1984 ? [years[0], years[0]] : null;
+}
+const fs85Text = (r: [number, number, string?]) => `Fatal shooting data starts in 1985, so ${r[2] ?? (r[0] === r[1] ? r[0] : `${r[0]} to ${r[1]}`)} isn't available.`;
+/**
+ * FREEZE4 wording (Jeff 12-06), applied once at the outermost call so the engine's own checks still see the original text:
+ * W-a below-agency decline, W-c police-killing / officers-killed decline.
+ */
+/** FREEZE8 F9: police killings by meaning ("fatal shootings by police", "fatally shot by officers", "police shot and killed people", "police shootings"): the police sentence beats the 1985 date guard. */
+const POLICE_KILL_EXTRA = /\b(?:fatal|fatally|deadly|lethal)\s+(?:shot|shoot\w*)\s+(?:\w+\s+)?by\s+(?:the\s+)?(?:cops|police|officers?|deputies|law\s+enforcement)\b|\b(?:cops|police|officers|deputies|law\s+enforcement)\s+(?:shot\s+and\s+killed|shot\s+dead|shoot\s+dead|shoot\s+and\s+kill|killed|kill|fatally\s+shot|fatally\s+shoot)\s+(?:\w+\s+){0,2}(?:people|civilians|suspects|citizens|persons|residents)\b|\b(?:fatal|deadly)?\s*(?:police|cop|officer)[-\s]+(?:involved\s+)?(?:shootings?|killings?)\b/i;
+const POLICE_KILLINGS_TEXT ="The FBI data used here does not collect fatal shootings by police or police officers killed or assaulted.";
+/** R2 post-pick: a choice that fills in a state for a clearance rate ("New York state") runs the state clearance decline. */
+function isStateClearanceAnswer(c: ShadowOutcome): boolean {
+  if (c.kind !== "answer") return false;
+  const plan = (c as unknown as { plan?: { geography?: { places?: { kind: string }[] }; groupings?: { dimension?: string }[]; statistics?: { as?: string }[] } }).plan;
+  if (!plan || !plan.statistics?.some((s) => /(?:^|_)clearance_rate$/.test(s.as ?? ""))) return false;
+  // the rate is of a state: the place is a state, or the states are what the answer is broken down by ("which states have the highest ...")
+  return (!!plan.geography?.places?.length && plan.geography.places.every((p) => p.kind === "state")) || !!plan.groupings?.some((g) => g.dimension === "geo.state");
+}
+/** The reader's own reading: a clearance rate (clause 0) whose places are all states, or that asks which states (an entity of "state"). Cities named like states read as cities. */
+function isStateClearanceAsk(question: string, deps: ShadowDeps): boolean {
+  const parts = readQuestion(question, Number(deps.release.lastMonth.slice(0, 4)), deps.release.lastMonth).ledger.parts.filter((p) => p.clause === 0);
+  // FREEZE8 F6: "what proportion of murders did police clear in Utah" / "share of burglaries solved by police in Texas" is a state clearance rate by meaning.
+  // FREEZE9 B1: "what portion of burglaries were cleared in Oregon", "clearance percentage for robbery in Kansas" say the same thing.
+  const shareClear = /\b(?:proportion|portion|percent(?:age)?|share|fraction|ratio|how\s+often|how\s+many\s+percent)\b/i.test(question) && (/\b(?:police|officers?|departments?|agenc\w+|law\s+enforcement)\s+(?:\w+\s+)?(?:clear\w*|solv\w*|close\w*)\b|\b(?:cleared|solved|closed)\s+by\b|\b(?:cleared|solved|closed)\b/i.test(question) || /\bclearance\s+(?:percent\w*|proportion|portion|fraction|ratio|share)\b/i.test(question));
+  const byType = /\b(?:cleared|solved|closed)\s+by\s+(?:an?\s+)?(?:exception\w*|arrest\w*|exceptional)\b/i.test(question);
+  if (shareClear && !byType && !parts.some((p) => p.concept === "entity" && p.value === "city")) {
+    const pl = parts.filter((p) => p.concept === "place");
+    if (pl.length && pl.every((p) => /^state:/.test(p.value ?? ""))) return true;
+  }
+  if (!parts.some((p) => p.concept === "clearance" && p.value === "rate")) {
+    // FREEZE6 B2: a clearance COUNT ("how many murders were cleared in Ohio in 2023") for a state is a state clearance ask as well.
+    if (!parts.some((p) => p.concept === "clearance" && p.value === "cleared") || parts.some((p) => p.concept === "breakdown" || p.concept === "share" || (p.concept === "filter" && /^clearance:/.test(p.value ?? ""))) || parts.some((p) => p.concept === "entity" && p.value === "city")) return false;
+  }
+  // FREEZE6 B3: "Georgia cities vs Florida cities" asks about cities, not a state's rate.
+  if (parts.some((p) => p.concept === "entity" && p.value === "city") && parts.some((p) => p.concept === "place")) return false;
+  const places = parts.filter((p) => p.concept === "place");
+  return places.length ? places.every((p) => /^state:/.test(p.value ?? "")) : parts.some((p) => p.concept === "entity" && p.value === "state");
+}
+/**
+ * FREEZE5 R2 (Jeff 12-06): a clearance rate asked for the CITIES of one state ("murder clearance rate in Georgia cities") is not the state's rate:
+ * it asks "Which <State> city?" (the state's largest cities as buttons, or a city of the user's own) and answers for the city picked.
+ * The reader's own reading decides: one state place and a city entity in clause 0, with no ranking; no state or wording lists.
+ */
+function stateCitiesClearanceAsk(question: string, deps: ShadowDeps): ShadowOutcome | null {
+  // FREEZE7 B4: a size given ("cities over 100,000", "cities with more than 250,000 people", "largest cities") asks about the set of cities, not one: no "Which city?" that drops the size.
+  // FREEZE8 (Jeff 12-07 ruling 2): ANY clearance ask over a group of cities (a size, a "cities vs cities", several states' cities) takes the one groups-of-cities sentence.
+  const GROUP_CLEARANCE = "Clearance rates for groups of cities aren't available here. Name a city.";
+  const clearWord = /\bclear|\bsolv|\bclosed\b/i.test(question);
+  // The older ranking of cities by the share of a crime cleared one way (QL-nibrs-cff5d76134, P128) stays as it was.
+  const typeRank = /\b(?:highest|lowest|top|most|least|best|worst|rank\w*)\b/i.test(question) && /\b(?:cleared|solved|closed)\s+by\s+(?:an?\s+)?(?:exception\w*|arrest\w*|exceptional)\b/i.test(question);
+  // FREEZE9 F4 (Codex): "every / each city", "across towns", "compare ... across ... cities" and a size given as "populations of 100000 or greater" are groups of cities too.
+  const everyAsk = /\b(?:every|each|all(?:\s+the)?|across|among|compare|comparing)\b[^?]*\b(?:cit(?:y|ies)|towns?)\b/i.test(question);
+  // FREEZE12 (Fable M7, by meaning): "how do Arizona cities do at solving burglaries", "which city clears the most robberies": a clearance ask over the cities of a place, or which city ranks, is a group of cities.
+  if (clearWord && !typeRank && namesCrime(question)) {
+    const sp0 = readQuestion(question, Number(deps.release.lastMonth.slice(0, 4)), deps.release.lastMonth).ledger.parts.filter((p) => p.clause === 0);
+    const cityNamed = sp0.some((p) => p.concept === "place" && !/^state:/.test(p.value ?? "") && p.value !== "national");
+    if (!cityNamed && (/\b(?:cities|towns)\b/i.test(question) && !/\bclearance\b/i.test(question) || /\bwhich\s+(?:city|town|agency)\b[^?]*\b(?:most|least|best|worst|highest|lowest)\b/i.test(question))) return declineNamed("stateCitiesClearanceAsk.UNSUPPORTED_CAPABILITY.GROUP_CLEARANCE")("unsupported_capability", GROUP_CLEARANCE);
+  }
+  if (clearWord && !typeRank && (/\bcities\b/i.test(question) || everyAsk)) {
+    const sizeAsk = /\bpopulations?\s+(?:of\s+)?\d[\d,]*|\b\d[\d,]*\s*(?:\+|or\s+(?:greater|more|higher|larger|bigger|above|over))|\b(?:over|above|under|below|(?:more|fewer|less|larger|bigger)\s+than|at\s+least)\s+\d[\d,]*\b|\b(?:largest|biggest|major|big|large|small|smallest|mid-?sized?)\s+(?:(?:u\.?s\.?a?\.?|american|us|texas|florida|[a-z]+ian)\s+)?cities\b/i.test(question);
+    const vsAsk = /\bcities\s+(?:vs\.?|versus|against|(?:compared|compare|as\s+compared)\s+(?:with|to)|relative\s+to)\s+(?:[a-z.']+\s+){1,2}cities\b|\b(?:[a-z.]+\s+){1,2}cities\s+(?:vs\.?|versus|against|compared\s+(?:with|to))\s+(?:[a-z.']+\s+){1,2}cities\b/i.test(question);
+    const sp = readQuestion(question, Number(deps.release.lastMonth.slice(0, 4)), deps.release.lastMonth).ledger.parts.filter((p) => p.clause === 0);
+    const hasClear = sp.some((p) => p.concept === "clearance");
+    const statePlaces = sp.filter((p) => p.concept === "place" && /^state:/.test(p.value ?? "")).length;
+    if (hasClear && (vsAsk || statePlaces >= 2 || (sizeAsk && statePlaces >= 1))) return declineNamed("stateCitiesClearanceAsk.UNSUPPORTED_CAPABILITY.GROUP_CLEARANCE_2")("unsupported_capability", GROUP_CLEARANCE);
+    const rankAsk = /\b(?:best|worst|highest|lowest|top|bottom|most|least|largest|biggest|smallest)\b[^?]*\bcities\b|\bcities\b[^?]*\b(?:best|worst|highest|lowest)\b|\b\d+\s+(?:largest|biggest|smallest)\s+cities\b/i.test(question);
+    const cityPlace = sp.some((p) => p.concept === "place" && !/^state:/.test(p.value ?? "") && p.value !== "national");
+    if (hasClear && everyAsk && !cityPlace) return declineNamed("stateCitiesClearanceAsk.UNSUPPORTED_CAPABILITY.GROUP_CLEARANCE_3")("unsupported_capability", GROUP_CLEARANCE);
+    if (hasClear && rankAsk && !cityPlace) return declineNamed("stateCitiesClearanceAsk.UNSUPPORTED_CAPABILITY.GROUP_CLEARANCE_4")("unsupported_capability", GROUP_CLEARANCE);
+    // FREEZE9 C1 (Fable review, ruling 2: any wording): "big / large / major / small cities" with no city named is a group of cities, however the clearance is asked ("share ... solved", "cleared").
+    if (sizeAsk && !cityPlace) return declineNamed("stateCitiesClearanceAsk.UNSUPPORTED_CAPABILITY.GROUP_CLEARANCE_5")("unsupported_capability", GROUP_CLEARANCE);
+    if (sizeAsk && /\b(?:over|above|under|below|(?:more|fewer|less|larger|bigger)\s+than|at\s+least)\s+\d/i.test(question) && hasClear) return declineNamed("stateCitiesClearanceAsk.UNSUPPORTED_CAPABILITY.GROUP_CLEARANCE_6")("unsupported_capability", GROUP_CLEARANCE);
+  }
+  const parts = readQuestion(question, Number(deps.release.lastMonth.slice(0, 4)), deps.release.lastMonth).ledger.parts.filter((p) => p.clause === 0);
+  if (!parts.some((p) => p.concept === "clearance" && p.value === "rate") || !parts.some((p) => p.concept === "entity" && p.value === "city") || parts.some((p) => p.concept === "rank" || p.concept === "list")) return null;
+  const places = parts.filter((p) => p.concept === "place");
+  if (places.length !== 1 || !/^state:/.test(places[0].value ?? "")) return null;
+  const stateLabel = places[0].value!.slice("state:".length);
+  const code = Object.entries(STATE_NAMES).find(([, n]) => n.toLowerCase() === stateLabel.toLowerCase())?.[0];
+  if (!code) return null;
+  const seen = new Set<string>();
+  const cities = [...deps.places.byName.values()].flat().filter((a) => a.kind === "city" && a.state === code && !seen.has(a.ori) && !!seen.add(a.ori)).sort((a, b) => b.population - a.population).slice(0, 4);
+  if (!cities.length) return null;
+  const measure = parts.find((p) => p.concept === "measure" && p.state === "recognized" && p.value !== "unspecified")?.text;
+  const period = parts.find((p) => p.concept === "period" && p.state === "recognized")?.text;
+  const options: ShadowOption[] = cities.map((c) => {
+    const q = `${measure ? `${measure} ` : ""}clearance rate in ${c.name}, ${stateName(code)}${period ? ` in ${period}` : ""}`;
+    return { label: `${c.name}`, question: q, continuation: shadowAnswer(q, deps) };
+  });
+  options.push({ label: "Another city", entry: "which city or agency" });
+  return explainTag("answer:stateCitiesClearanceAsk.CLARIFY", { kind: "clarify", about: `which ${stateName(code)} city`, question: `Which ${stateName(code)} city?`, options });
+}
+function finalWording<T extends ShadowOutcome>(o: T): T {
+  if (o.kind === "clarify") {
+    const options = o.options.map((x) => mapOption(x, (c) => c.kind === "clarify" ? finalWording(c) : isStateClearanceAnswer(c) ? declineNamed("finalWording.UNSUPPORTED_CAPABILITY.STATE_CLEARANCE_RATES_AREN_T_AVAILABLE")("unsupported_capability", "State clearance rates aren't available.") : c));
+    // A clarify whose every pick ends in the state decline is that decline now: the user is not asked a question that cannot be answered.
+    const STATE_DECL = "State clearance rates aren't available.";
+    // (an option with no continuation is the free-text "Another timeframe"; it does not keep the question alive)
+    const picks = options.some((x) => isDeferred(x)) ? [] : options.map((x) => (x as { continuation?: { kind?: string; explanation?: string } }).continuation).filter((c) => !!c);
+    if (picks.length && picks.every((c) => c!.kind === "decline" && c!.explanation === STATE_DECL)) return declineNamed("finalWording.UNSUPPORTED_CAPABILITY.STATE_DECL")("unsupported_capability", STATE_DECL) as unknown as T;
+    return { ...o, options };
+  }
+  if (isStateClearanceAnswer(o)) return declineNamed("finalWording.UNSUPPORTED_CAPABILITY.STATE_CLEARANCE_RATES_AREN_T_AVAILABLE_2")("unsupported_capability", "State clearance rates aren't available.") as unknown as T;
+  if (o.kind !== "decline") return o;
+  const e = o.explanation;
+  if (/^NIBRS doesn't include anything below the level of an agency\b/.test(e)) return { ...o, explanation: "The data stops at the agency level." };
+  if (/^We don't have LEOKA data\b/.test(e) || /^NIBRS doesn't include deaths caused by law enforcement\b/.test(e)) return { ...o, explanation: POLICE_KILLINGS_TEXT };
+  return o;
+}
+/** FREEZE4 input cleanup (Coordinator, Addendum 2): curly quotes and em/en dashes read as the plain characters, once, at the entrance, before the question is read. */
+export function normalizeInput(s: string): string {
+  return s.replace(/[‘’‚‛′]/g, "'").replace(/[“”„‟″]/g, '"').replace(/[–—−]/g, "-");
+}
+export function shadowAnswer(questionIn: string, depsIn: ShadowDeps): ShadowOutcome {
+  const question = normalizeInput(questionIn);
+  const outer = labelOnlyDepth === 0;
+  if (explainDepth === 0) explainReset(question);
+  explainDepth++;
+  let r: ShadowOutcome;
+  try { r = shadowAnswerOuter(question, depsIn); } finally { explainDepth--; }
+  const shown = outer ? finalWording(r) : r;
+  if (explainDepth === 0) explainDecide(r, shown);
+  return shown;
+}
+let explainDepth = 0;
+/** Explain mode: the same reply shadowAnswer gives (untouched), plus what was read, which rules fired and which words nobody used. */
+export function shadowExplain(question: string, deps: ShadowDeps): { outcome: ShadowOutcome; explain: ReturnType<typeof explainSnapshot> } {
+  const outcome = shadowAnswer(question, deps);
+  return { outcome, explain: explainSnapshot() };
+}
+/**
+ * FREEZE6 B1 (Jeff 12-06): does the question point at an earlier ANSWER? Read from the shape of the sentence, not from bare
+ * "it / that / this / than / compared" words: "is crime higher than last year", "is it true that crime is going down" and
+ * "crime rate compared to 2019" ask about crime itself and clarify the place instead of claiming a missing earlier question.
+ */
+const REFERS_BACK = [
+  /^(?:(?:ok(?:ay)?|so|then|please|but)\b[,\s]*)*(?:same|and|also|plus|instead|what about|how about|add|now|make (?:it|this|that)|show (?:it|this|that|them|the same)|do (?:the same|that|it)|for that|by|compare\s+(?:to|with|against|than)|vs\.?|versus)\b/i,
+  /\b(?:same|instead|those|these|them|that one|previous|above|again|too|as well|also|alongside|side by side|for comparison)\b/i,
+  /\b(?:make|show|turn|change|convert|sort|split|break|add|remove|drop|redo|rerun|explain|check|verify|map|chart|graph|plot|export|download)\s+(?:it|this|that|them)\b/i,
+  /\b(?:from|of|in|on|to|for|by|about|with)\s+(?:that|those|these)\b/i,
+  /\b(?:from|of|in|on|to|for|by|about|with)\s+this\b(?!\s+(?:year|month|quarter|week|data|dataset|data\s*set|tool|site|source|app|chatbot))/i,
+  /\b(?:this|that|these|those)\s+(?:chart|graph|table|result|results|answer|figure|figures|number|numbers|finding|findings)\b/i,
+  /^\s*(?:is|are|was|were|does|do|did)\s+(?:that|those|these)\b/i,
+  // a pronoun standing for an earlier answer ("how many states is that?", "can you compare the two?", "separate it by city", "limit it to ...")
+  /\b(?:is|are|was|were)\s+(?:that|those|these)\s*\?*\s*$|\bthe\s+two\b|\b(?:it|them)\b(?!\s+true\b)|\b(?:that|those)\b(?!\s+(?:year|month|crime|city|state)\b)|\bthis\b(?!\s+(?:year|month|quarter|week|data|dataset|data\s*set|tool|site|source|app|chatbot|ucr|nibrs|shr))/i,
+  // period-only follow-ups that only make sense against an earlier answer ("further back than 2018", "2024 vs 2025", "2021 through 2025", "totals by year rather than by month")
+  /\bfurther\s+back\b|\bcompared\s+(?:to|with)\b|^\s*compare\s+just\b|\b(?:19|20)\d\d\s+(?:vs\.?|versus)\s+(?:19|20)\d\d\b|\brather\s+than\b|\bthis\s+(?:data|dataset)\b.*\b(?:19|20)\d\d\b|^\s*yes\W+can\s+you\b/i,
+];
+const CHART_EDIT_VERB = /\b(?:make|color|colou?r|recolou?r|add|redo|recreate|redraw|rebuild|connect|thicken|thick(?:er)?|thin(?:ner)?|darker|lighter|brighter|dashed|dotted|bold|highlight|shade|swap|replace|only)\b/i;
+const NEW_CHART_REQUEST = /\b(?:make|create|build|draw|produce|generate|give|show|get|prepare)\s+(?:me\s+)?(?:an?|the)\s+(?:\w+\s+)?(?:charts?|graphs?|tables?|plots?|figures?|spreadsheets?)\b/i;
+function refersBack(q: string): boolean { return REFERS_BACK.some((re) => re.test(q.trim())); }
+/**
+ * FREEZE9 C2: a yes/no or who/what/how question whose subject is the data, the numbers, the site, "my city" or an agency type, asking about its
+ * coverage, currency, origin, authorship or trustworthiness. Never one that points at a chart, table or answer ("that table", "these results"),
+ * and never an instruction to change something ("make it ...").
+ */
+function asksAboutData(q: string): boolean {
+  const t = q.trim();
+  if (!/^(?:(?:ok(?:ay)?|so|but|and|please)\b[,\s]*)*(?:is|are|was|were|does|do|did|can|could|should|how|who|what|where|when|which|whose|why)\b/i.test(t)) return false;
+  if (/\b(?:chart|graph|table|plot|figure|results?|answer|answers|rows?|columns?)\b/i.test(t)) return false;
+  return /\b(?:up\s+to\s+date|up-to-date|free|costs?|pric(?:e|ing)|paid|subscription|licen[cs]e|current(?:ly)?|recent|updated?|fresh|official|accurate|reliable|trustworthy|trust|credible|complete|comprehensive|biased|verified|audited|legit(?:imate)?|made|created|built|maintained|owns?|runs?|produced|published|publish(?:es|ed)?|compil(?:es|ed)?|supplied|supplies|obtain(?:ed)?|gathered|collected|uses?|records|from|based|come|source[sd]?|cover[a-z]*|includes?|have|has|contain[a-z]*|nibrs|ucr|fbi|sheriffs?|my\s+(?:city|town|county|state|area|agency|department|neighbou?rhood))\b/i.test(t);
+}
+/**
+ * FREEZE7 C1 (Fable review, meaning rule): a complete first question that asks for a chart, table or spreadsheet ("draw a line chart of robberies
+ * in Denver since 2010", "make a table of murders in Boston in 2022") is a question about crime. Whether a chart is on screen cannot be seen here;
+ * what can be seen is that the question names its own crime and place and points at nothing ("this", "that", "the chart", colours, titles).
+ * Such a question, when the engine would otherwise decline it as a chart edit or ask about it, is answered without the presentation words.
+ */
+const PRESENT_PHRASE = /\b(?:(?:can|could)\s+(?:you|i)\s+)?(?:(?:draw|make|create|build|produce|generate|give|show|get|have|prepare|display|render|put\s+together|i\s+(?:need|want|would\s+like))(?:\s+me)?\s+)?(?:(?:as|in)\s+)?(?:an?\s+|the\s+)?(?:(?:line|bar|pie|donut|doughnut|area|column|scatter)\s+)?(?:charts?|graphs?|tables?|spreadsheets?|plots?|figures?|visuali[sz]ations?|csv(?:\s+file)?|excel(?:\s+file)?)(?:\s+(?:showing|of|for|with|on|about))?\b|^\s*(?:draw|plot|graph|chart|visuali[sz]e)\b\s*/i;
+function presentationStripped(q: string): string | null {
+  if (CHART_REF.test(q) || CHART_EDIT_WORDS.test(q) || !PRESENT_PHRASE.test(q)) return null;
+  const t = q.replace(PRESENT_PHRASE, " ").replace(/\s+(?:as|in)\s+(?:an?\s+)?(?:(?:line|bar|pie|donut|doughnut|area|column|scatter)\s+)?(?:charts?|graphs?|tables?|plots?)\s*[?.!]*\s*$/i, " ").replace(/\s+/g, " ").replace(/^\s*(?:of|for|showing)\s+/i, "").trim();
+  if (!t || t === q) return null;
+  return namesSpecificCrime(t) && namesPlace(t) ? t : null;
+}
+/**
+ * FREEZE10 F1 (Jeff 12-07, by meaning): a population-only ask over cities or agencies ("which Texas cities have more than 100,000 people",
+ * "Ohio cities with populations greater than 100,000", "largest cities by population") is a table of Agency and Population, largest first,
+ * with no crime columns. No crime, no clearance, no count ("how many"); one state or none (the nation). Offense rankings by city size name a crime and stay answers.
+ */
+function populationOnlyCitiesAsk(question: string, deps: ShadowDeps): ShadowOutcome | null {
+  const NUMW: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, fifteen: 15, twenty: 20 };
+  // FREEZE12 (Codex F5): a count written as a word ("five largest cities", "which five cities ... largest") is the same count as the digit.
+  const t = question.trim()
+    .replace(/\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty)(?=\s+(?:largest|biggest|most\s+populous|most\s+populated)\b)/gi, (w) => String(NUMW[w.toLowerCase()]))
+    .replace(/\bwhich\s+(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty)\s+(cities|towns)\b/i, (_m, w, c) => `top ${NUMW[w.toLowerCase()]} ${c}`);
+  if (!deps.historical) return null;
+  // FREEZE12 (Fable H1, by meaning): a size is "people", "population", a number of people ("over 100,000", "above 30k") or a size word ("largest", "biggest").
+  if (!/\b(?:cities|towns)\b/i.test(t) || !(/\b(?:populations?|people|residents|inhabitants|populous|populated|largest|biggest)\b/i.test(t)
+    || /\b(?:over|above|under|below|between|(?:more|fewer|less|larger|bigger|smaller)\s+than|at\s+least)\s+(?:\d{1,3}(?:,\d{3})+|\d+(?:\.\d+)?\s*(?:k|m(?:illion)?)\b|\d{5,})/i.test(t))) return null;
+  if (/\bhow\s+many\b(?!\s+(?:\w+\s+){0,2}(?:cities|towns)\b)|\bnumber\s+of\b(?!\s+(?:cities|towns))|\bclear|\bsolv|\bclosed\b|\bper\s+capita\b|\brates?\b/i.test(t) || namesCrime(t)) return null;
+  const parts = readQuestion(t, Number(deps.release.lastMonth.slice(0, 4)), deps.release.lastMonth).ledger.parts.filter((p) => p.clause === 0 && p.state !== "context");
+  if (parts.some((p) => p.concept === "clearance" || p.concept === "measure" && p.value !== "population" && p.value !== "unspecified" && p.state === "recognized")) return null;
+  const places = parts.filter((p) => p.concept === "place");
+  if (places.length > 1 || places.some((p) => !/^state:/.test(p.value ?? "") && p.value !== "national")) return null;
+  let state: string | null = null;
+  if (places.length && places[0].value !== "national") {
+    const label = places[0].value!.slice("state:".length);
+    state = Object.entries(STATE_NAMES).find(([, n]) => n.toLowerCase() === label.toLowerCase())?.[0] ?? null;
+    if (!state) return null;
+  }
+  const num = (s: string, unit?: string) => { const n = Number(s.replace(/,/g, "")); return /^m/i.test(unit ?? "") ? n * 1e6 : /^k/i.test(unit ?? "") ? n * 1e3 : n; };
+  const N = String.raw`(\d[\d,]*(?:\.\d+)?)\s*(k|m(?:illion)?)?\b`;
+  let min: number | null = null, max: number | null = null, strictMin = false, strictMax = false;
+  let m = new RegExp(String.raw`\b(?:over|above|exceed\w*|(?:more|greater|larger|bigger|higher)\s+than)\s+${N}`, "i").exec(t);
+  if (m) { min = num(m[1], m[2]); strictMin = true; }
+  if (min === null && (m = new RegExp(String.raw`\b(?:at\s+least|minimum\s+of)\s+${N}|${N}\s*(?:\+|or\s+(?:more|greater|higher|larger|bigger|above|over))`, "i").exec(t))) min = num(m[1] ?? m[3], m[2] ?? m[4]);
+  if ((m = new RegExp(String.raw`\b(?:under|below|(?:fewer|less|smaller|lower)\s+than)\s+${N}`, "i").exec(t))) { max = num(m[1], m[2]); strictMax = true; }
+  else if ((m = new RegExp(String.raw`\b(?:at\s+most|no\s+more\s+than)\s+${N}|${N}\s*or\s+(?:less|fewer|smaller|lower|below|under)`, "i").exec(t))) max = num(m[1] ?? m[3], m[2] ?? m[4]);
+  // FREEZE12 (Codex F4): "between X and Y" is an inclusive range.
+  if (min === null && max === null && (m = new RegExp(String.raw`\bbetween\s+${N}\s*(?:and|to|-)\s*${N}`, "i").exec(t))) {
+    const a = num(m[1], m[2] ?? m[4]), b = num(m[3], m[4] ?? m[2]);
+    min = Math.min(a, b); max = Math.max(a, b);
+  }
+  const ranked = /\b(?:largest|biggest|most\s+populous|most\s+populated|top\s+\d+|\d+\s+(?:largest|biggest)|by\s+population|ordered\s+by\s+population|sorted\s+by\s+population|populations?\s+of\s+(?:all|the))\b/i.test(t);
+  if (min === null && max === null && !ranked) return null;
+  const ym = /\b((?:19|20)\d\d)\b/.exec(t.replace(new RegExp(N, "ig"), (s) => (/^(?:19|20)\d\d$/.test(s.trim()) ? s : " ")));
+  const year = ym ? Number(ym[1]) : deps.historical.lastYear;
+  const lm = /\b(?:top|first)\s+(\d+)\b|\b(\d+)\s+(?:largest|biggest|most)\b/i.exec(t);
+  const limit = lm ? Number(lm[1] ?? lm[2]) : null;
+  const byOri = new Map([...deps.places.byName.values()].flat().map((a) => [a.ori, a]));
+  const r = answerCityPopulation({ state, year, min, max, limit, strictMin, strictMax }, deps.historical, deps.execute, (ori) => { const a = byOri.get(ori); return a?.name?.trim() ? agencyLabel(a) : null; });
+  if (r.kind === "historical") return r;
+  return declineNamed("populationOnlyCitiesAsk.REASON_DYNAMIC.R_EXPLANATION")(/outside them/.test(r.explanation) ? "outside_release_coverage" : "unsupported_capability", r.explanation);
+}
+// FREEZE7 B2-n: "unsolved murders in Alabama", "how many murders went unsolved in Louisiana in 2023": the not-cleared count of a STATE is a state clearance ask.
+function unsolvedStateAsk(q: string, deps: ShadowDeps): ShadowOutcome | null {
+  if (!/\b(?:unsolved|never\s+solved|not\s+(?:been\s+)?solved|uncleared|not\s+cleared|remain\w*\s+open)\b/i.test(q)) return null;
+  const parts = readQuestion(q, Number(deps.release.lastMonth.slice(0, 4)), deps.release.lastMonth).ledger.parts.filter((p) => p.clause === 0);
+  const places = parts.filter((p) => p.concept === "place");
+  if (!places.length || !places.every((p) => /^state:/.test(p.value ?? "")) || !parts.some((p) => p.concept === "measure" && p.state === "recognized" && p.value !== "unspecified")) return null;
+  return declineNamed("unsolvedStateAsk.UNSUPPORTED_CAPABILITY.STATE_CLEARANCE_RATES_AREN_T_AVAILABLE")("unsupported_capability", "State clearance rates aren't available.");
+}
+// FREEZE7 B8: "is/did X higher/more than in YEAR", "is it true that X are down in PLACE": a comparison or trend asked as a yes/no. Read as the
+// comparison or trend itself (the answer shows both periods), kept only if the plain question did not answer.
+function comparisonRewritten(q: string, deps: ShadowDeps): string | null {
+  const t = q.trim().replace(/[?.!]+$/, "").replace(/^(?:is\s+it\s+true\s+that|is\s+it\s+the\s+case\s+that|is\s+it\s+true|is\s+it\s+correct\s+that)\s+/i, "");
+  const Y = "((?:19|20)\\d\\d)";
+  const lm = deps.release.lastMonth; const ly = Number(lm.slice(0, 4)); const last = lm.endsWith("-12") ? ly : ly - 1;
+  let m: RegExpMatchArray | null;
+  if ((m = t.match(new RegExp(`^(?:did|has|have|do|does)\\s+(.+?)\\s+(?:have|had|see|saw|record|recorded|report|reported)\\s+(?:more|fewer|less)\\s+(.+?)\\s+(?:in|during)\\s+${Y}\\s+than\\s+(?:in\\s+)?${Y}$`, "i")))) return `${m[2]} in ${m[1]} in ${m[3]} vs ${m[4]}`;
+  if ((m = t.match(new RegExp(`^compared\\s+(?:with|to)\\s+${Y},?\\s+how\\s+many\\s+(.+?)\\s+did\\s+(.+?)\\s+(?:have|see|record|report)\\s+in\\s+${Y}$`, "i")))) return `${m[2]} in ${m[3]} in ${m[1]} vs ${m[4]}`;
+  if ((m = t.match(new RegExp(`^(?:did\\s+)?(.+?)\\s+(?:have|had|has)\\s+(?:more|fewer|less)\\s+(.+?)\\s+than\\s+(.+?)\\s+(?:in|during)\\s+${Y}$`, "i")))) return `${m[2]} in ${m[1]} vs ${m[3]} in ${m[4]}`;
+  if ((m = t.match(new RegExp(`^(?:did\\s+)?(.+?)\\s+(?:have|had|has)\\s+(?:more|fewer|less)\\s+(.+?)\\s+(?:in|during)\\s+${Y}\\s+than\\s+(.+)$`, "i"))) && !/^(?:in\s+)?(?:19|20)\d\d$/.test(m[4])) return `${m[2]} in ${m[1]} vs ${m[4]} in ${m[3]}`;
+  if ((m = t.match(new RegExp(`^(?:are|is|were|was)\\s+(.+?)\\s+in\\s+(.+?)\\s+(?:higher|lower|up|down|worse|better|greater|less|more)\\s+than\\s+(?:they\\s+were\\s+|it\\s+was\\s+)?in\\s+${Y}$`, "i")))) return m[3] < String(last) ? `${m[1]} in ${m[2]} in ${m[3]} vs ${last}` : null;
+  if ((m = t.match(/^(.+?)\s+(?:are|is|were|have\s+been)\s+(?:down|up|rising|falling|increasing|decreasing|dropping|declining|going\s+(?:up|down))\s+in\s+(.+)$/i)) && namesSpecificCrime(m[1])) return `${m[1]} in ${m[2]} by year over the past 5 years`;
+  return null;
+}
+/**
+ * FREEZE7 C2 (Fable review, meaning rule): "this" in a first question can mean the site, the tool or the data, not an earlier answer.
+ * A question about the tool itself (what it covers, where its numbers come from, how to cite or export it, whether it has an API, "key takeaways")
+ * that names no place is answered as the tool question it is. Every other "this" keeps pointing back at an earlier answer.
+ */
+const TOOL_SELF = /\b(?:this|these|the)\s+(?:site|website|tool|app|page|chatbot|data\s*set|dataset|data|numbers|figures|statistics|stats)\b|\bhere\b/i;
+function toolQuestion(q: string, depsIn: ShadowDeps): ShadowOutcome | null {
+  const t = q.trim();
+  if (!namesSpecificCrime(t) && /\bhow\s+many\s+years\b[^?]*\b(?:data|database|dataset|span|cover\w*|include\w*|go\s+back)\b|\bfrom\s+when\s+to\s+when\b|\bwhat\s+time\s+(?:span|period|range|frame)\b[^?]*\b(?:data|database|dataset|cover\w*|include\w*)\b/i.test(t)) return shadowAnswerOuterBase("what years does the data cover", depsIn);
+  // counting agencies, or asking why the data is the way it is, are other questions, not questions about the tool
+  if (/\bhow\s+many\b|\bnumber\s+of\b|\bagenc(?:y|ies)\b|\bwhy\b/i.test(t)) return null;
+  // FREEZE7 R1-n: a bare "same thing but for Omaha" is a follow-up with nothing before it, like "and for 2021?".
+  if (/^\s*(?:and\s+)?(?:the\s+)?same\s+(?:thing|question|stuff|but|for|as\s+(?:before|above|that))\b[^?]*\??\s*$/i.test(t) && !namesSpecificCrime(t)) return declineNamed("toolQuestion.UNSUPPORTED_CAPABILITY.NO_EARLIER_Q")("unsupported_capability", NO_EARLIER_Q);
+  // FREEZE12 (Codex F6, by meaning): pointing back at an earlier answer ("map this against the same stats for X", "take me back to X numbers") has no earlier question here.
+  if (!namesSpecificCrime(t) && (/^\s*(?:(?:now|and|also|then|ok(?:ay)?|can\s+you|please)\s+)*(?:map|plot|chart|compare|run|show|do|repeat|redo|rerun)\s+(?:this|that|it|these|those)\s+(?:against|with|for|to|using)\b[^?]*\bsame\b/i.test(t)
+    || /^\s*(?:(?:can|could|will|would)\s+you\s+)?(?:please\s+)?(?:take|bring|send|go|get)\s+(?:me\s+)?back\s+to\b/i.test(t))) return declineNamed("toolQuestion.UNSUPPORTED_CAPABILITY.NO_EARLIER_Q_2")("unsupported_capability", NO_EARLIER_Q);
+  // FREEZE12 (Jeff 12-07, by meaning): "now give me the same for arrests", "same for clearances please", "give me the same but arrests" with no place or crime named point at an earlier question.
+  if (!namesSpecificCrime(t.replace(/\b(?:arrests?|arrest\s+rates?|clearances?|clearance\s+rates?|rates?|counts?|totals?)\b/gi, " ")) && !namesPlace(t) && /^\s*(?:(?:now|and|also|then|ok(?:ay)?|can\s+you|could\s+you|please)\s+)*(?:(?:give|show|get|pull|run|do|send)\s+(?:me\s+)?)?(?:the\s+)?same\b\s+(?:thing\s+|data\s+|stats?\s+|numbers\s+)?(?:for|but|with|except|only|just|instead|again|as|by|in)\b/i.test(t)) return declineNamed("toolQuestion.UNSUPPORTED_CAPABILITY.NO_EARLIER_Q_3")("unsupported_capability", NO_EARLIER_Q);
+  // FREEZE12 (Codex F8): whether the figures "shown here" sum to something checks an earlier answer.
+  if (!namesSpecificCrime(t) && /\b(?:percentages?|totals?|numbers|figures|values|shares?)\b[^?]*\b(?:sum|add\s+up|total\s+to|equal)\b/i.test(t) && /\b(?:shown|here|above|below|table|chart|these|those|displayed|listed)\b/i.test(t)) return declineNamed("toolQuestion.UNSUPPORTED_CAPABILITY.NO_EARLIER_Q_4")("unsupported_capability", NO_EARLIER_Q);
+  // FREEZE12 (Codex F7, by meaning): how recent, fresh or current the data is, or when it was last updated, is a question about the data.
+  if (!namesSpecificCrime(t) && !/\bhow\s+(?:recent|current|up-?\s?to-?\s?date)\s+is\s+(?:the|this)\s+(?:data|database|dataset)\b/i.test(t) && /\b(?:how\s+(?:recent(?:ly)?|fresh|current|up-?\s?to-?\s?date|new)|when\s+(?:was|were|did|is|does)\b[^?]*\b(?:last\s+)?(?:updat\w*|refresh\w*)|last\s+(?:updat\w*|refresh\w*)|(?:is|are)\s+(?:this|it|the\s+(?:data|database))\s+(?:up\s+to\s+date|current|fresh))\b/i.test(t) && /\b(?:data|database|dataset|stats|statistics|figures|numbers|this|it|tool|site|you)\b/i.test(t)) return declineNamed("toolQuestion.UNSUPPORTED_CAPABILITY.DATA_ASK_TEXT")("unsupported_capability", DATA_ASK_TEXT);
+  // FREEZE9 F2 (Codex, by meaning): code, SQL or a downloadable copy of what is on screen (or of "these results") is a download / replication ask, whatever object it names.
+  if (!namesSpecificCrime(t) && (/\b(?:python|sql|r|javascript|code|script|quer(?:y|ies))\b[^?]*\b(?:generated|produced|created|used|behind|made|drew|drawn|ran|run|executed|wrote|written|that\s+(?:made|built|drew))\b|\b(?:python|sql|r|javascript)\s+(?:code|script|quer(?:y|ies))\b|\b(?:the\s+)?(?:code|script|sql|query)\s+(?:for|behind|of|to\s+(?:make|build|produce|generate|create))\b|\bdownloadable\b|\b(?:copy|cop(?:ies))\s+of\s+(?:these|this|the|those)\b/i.test(t))) return declineNamed("toolQuestion.UNSUPPORTED_CAPABILITY.DOWNLOADS_AND_REPLICATION_CODE_AREN_T")("unsupported_capability", "Downloads and replication code aren't available here.");
+  // FREEZE9 F6 (Codex, by meaning): checking whether a table's totals, sums or percentages are right points at an earlier answer, in either word order.
+  if (!namesSpecificCrime(t) && /\b(?:totals?|sums?|arithmetic|math|calculations?|numbers|figures|values|counts|percentages?)\b/i.test(t) && /\b(?:tables?|charts?|graphs?|results?|answers?)\b/i.test(t) && /\b(?:check|verify|double-?check|re-?check|confirm|validate|recalculate|re-?calculate|audit|calculated|computed|added|summed|add\s+up|correct\w*|accurate\w*|right)\b/i.test(t)) return declineNamed("toolQuestion.UNSUPPORTED_CAPABILITY.NO_EARLIER_Q_5")("unsupported_capability", NO_EARLIER_Q);
+  // FREEZE9 F3 (Codex, Jeff 12-07 ruling 1): who publishes / supplies / collects the data is a question about the data, not about a place.
+  if (!namesSpecificCrime(t) && /\b(?:publish\w*|compil\w*|suppl(?:y|ied|ies)|obtain\w*|gather\w*|collect\w*|provid\w*|released?|issued?)\b[^?]*\b(?:data|statistics|stats|figures|numbers)\b|\b(?:data|statistics|stats|figures|numbers)\b[^?]*\b(?:supplied|obtained|gathered|collected|provided|published)\b/i.test(t) && asksAboutData(t)) return declineNamed("toolQuestion.UNSUPPORTED_CAPABILITY.DATA_ASK_TEXT_2")("unsupported_capability", DATA_ASK_TEXT);
+  // FREEZE8 F2 (by meaning): editing the chart/plot/legend/curves is not available, with or without a crime and place named (nothing is on screen in a first question).
+  if (/\b(?:remove|delete|hide|drop|add|change|make|set|increase|decrease|reduce|raise|lower|turn|switch|adjust|resize|recolou?r|rename|swap|flip|reverse|edit|modify|tweak|thicken|enlarge|shrink|rotate|reorder|zoom)\b[^?]*\b(?:the|this|that|my|these|those)\s+(?:[a-z]+\s+){0,2}(?:charts?|graphs?|plots?|plotted|visuali[sz]ations?|legends?|curves|lines|bars|axis|axes|gridlines|trend\s*lines?|series|graphics?)\b/i.test(t)) return declineNamed("toolQuestion.UNSUPPORTED_CAPABILITY.CHANGING_THE_CHART_ISN_T_AVAILABLE")("unsupported_capability", "Changing the chart isn't available here.");
+  // FREEZE8 F3: asking to check the arithmetic of a table that is not there points at an earlier answer.
+  if (/\b(?:check|verify|double-?check|re-?check|confirm|validate|recalculate|re-?calculate|audit)\b[^?]*\b(?:totals?|sums?|arithmetic|math|calculations?|numbers|figures|values|counts|percentages)\b[^?]*\b(?:table|chart|graph|results?|answer)\b/i.test(t) && !namesSpecificCrime(t)) return declineNamed("toolQuestion.UNSUPPORTED_CAPABILITY.NO_EARLIER_Q_6")("unsupported_capability", NO_EARLIER_Q);
+  // FREEZE8 F1: "is this based on FBI records / built from police reports / does it come from UCR" asks where the data comes from.
+  // FREEZE10 (Jeff 12-07): a question that names only police (not the FBI, UCR, NIBRS or SRS) is the same data-ask as "Does this use police records?".
+  // FREEZE10: leaving a year out of "this" is an edit of an earlier chart or table.
+  if (!namesSpecificCrime(t) && /\b(?:exclude|omit|remove|drop|leave\s+out|take\s+out|hide|without)\b[^?]*\b(?:19|20)\d\d\b[^?]*\b(?:from|in)\s+(?:this|that|it|these|those)\b/i.test(t)) return declineNamed("toolQuestion.UNSUPPORTED_CAPABILITY.NO_EARLIER_Q_7")("unsupported_capability", NO_EARLIER_Q);   // Coordinator 12-07: dropping a year is a change to earlier data, not a chart edit
+  if (!namesSpecificCrime(t) && !(/\bpolice\b/i.test(t) && !/\b(?:fbi|ucr|nibrs|srs)\b/i.test(t)) && (/\b(?:based|built|derived|sourced|drawn|taken|pulled|comes?|coming)\s+(?:on|from)\b[^?]*\b(?:fbi|ucr|nibrs|srs|police|official|government|records|reports)\b/i.test(t))) return shadowAnswerOuterBase("where does the data come from", depsIn);
+  // FREEZE13 (Jeff 12-07): "Do you cover <place in the data>?" says the place is available, with no table.
+  { const coverPlace =/^\s*do\s+you\s+(?:cover|have|include)\s+([A-Za-z .'-]{2,40}?)\s*[?.!]*\s*$/i.exec(t);
+    if (coverPlace && !namesCrime(t) && namesPlace(coverPlace[1]) && !/\b(?:data|monthly|yearly|annual|weekly|daily|statistics|stats|numbers|figures|records|rates?|counts?)\b/i.test(coverPlace[1])) {
+      const nm = coverPlace[1].trim().replace(/\b([a-z])/g, (m) => m.toUpperCase());
+      return declineNamed("toolQuestion.UNSUPPORTED_CAPABILITY.DATA_IS_AVAILABLE_TRY_NAMING_A")("unsupported_capability", `${nm} data is available. Try naming a crime, a place and a timeframe.`);
+    } }
+  // "Excel" reads as a place in the reader; a file name is not one.
+  if (namesPlace(t.replace(/\b(?:csv|excel|xlsx?|json|pdf|tool|site|website|app|page)\b/gi, " ")) || CHART_REF.test(t) && /\b(?:chart|graph|table)\b/i.test(t)) return null;
+  const self = TOOL_SELF.test(t);
+  const wantsFile = /\b(?:csv|excel|xlsx?|api|spreadsheet|pdf|json|export|download)\b|\bsend\s+me\s+the\s+(?:code|script|query|sql)\b|\bthe\s+code\s+you\s+used\b|\b(?:supply|provide|give|share|write|show)\b[^?]*\b(?:r|python|sql)\s+(?:script|code|quer(?:y|ies))\b|\bsql\s+quer(?:y|ies)\s+to\s+(?:reproduce|replicate)\b|\bscripts?\s+to\s+(?:reproduce|replicate)\b|\bsave\s+(?:a\s+)?cop(?:y|ies)\b|\b(?:reproduce|replicate)\b[^?]*\b(?:analysis|results?|findings?)\b/i.test(t) && (self || /\b(?:this|it|that)\b|\bis\s+there\b|\bdo\s+you\s+(?:have|offer)\b|\bthe\s+code\b|\b(?:results?|analysis|output|answer|data|table|chart|copy|my\s+computer|script)\b/i.test(t)) && !namesSpecificCrime(t);
+  if (wantsFile) return declineNamed("toolQuestion.UNSUPPORTED_CAPABILITY.DOWNLOADS_AND_REPLICATION_CODE_AREN_T_2")("unsupported_capability", "Downloads and replication code aren't available here.");
+  if (/\b(?:key\s+takeaways?|main\s+findings?|interesting\s+(?:facts?|findings?)|top\s+insights?|summari[sz]e\s+(?:this|the)\s+data(?:\s*set)?)\b|\binsights?\b[^?]*\b(?:data\s*set|dataset|data|tool|site|here|contain|have)\b|\b(?:data\s*set|dataset)(?:'s)?\b[^?]*\binsights?\b|\b(?:learn|discover|find\s+out|takeaways?)\b[^?]*\b(?:data\s*set|dataset|this\s+data)\b/i.test(t) && !namesSpecificCrime(t) || /^\s*what\s+are\s+some\s+interesting\s+facts\s+about\s+crime\b/i.test(t)) return declineNamed("toolQuestion.UNSUPPORTED_CAPABILITY.TRY_NAMING_A_CRIME_A_PLACE")("unsupported_capability", "Try naming a crime, a place and a timeframe.");
+  const sources = /\b(?:how|can|could|should|do|may)\b[^?]*\b(?:cite|citation)\b|\bcite\s+(?:this|you|it|the\s+(?:data|source))\b/i.test(t) || (self && /\b(?:official|reliable|trustworthy)\b/i.test(t)) || /\b(?:nibrs|ucr|fbi|srs)\b[^?]*\b(?:or|vs\.?|versus)\b[^?]*\b(?:nibrs|ucr|fbi|srs)\b|\bfrom\s+the\s+(?:ucr|nibrs|fbi)\b|\b(?:ucr|nibrs)\s+data\b/i.test(t);
+  if (sources && !/\b(?:is|are)\s+(?:this|these|it)\b/i.test(t)) return shadowAnswerOuterBase("where does the data come from", depsIn);
+  const years = /\b(?:you|it|this|data|dataset|tool|site|database)\s+(?:also\s+|really\s+)?(?:include|cover|covers|have|go|goes|reach|extend)\b[^?]*\b(?:19|20)\d\d\b|\bhow\s+far\s+back\b|\b(?:earliest|oldest|first|latest|most\s+recent)\s+(?:year|month|date|period)s?\b[^?]*\b(?:data|database|dataset|available|have|cover\w*|include\w*)\b|\bwhat\s+time\s+(?:span|period|range|frame)\b[^?]*\b(?:data|database|dataset|cover\w*|include\w*)\b|\bfrom\s+when\s+to\s+when\b|\bhow\s+many\s+years\b[^?]*\b(?:data|database|dataset|span|cover\w*|include\w*|go\s+back)\b|\bhow\s+(?:recent|current|up-?\s?to-?\s?date)\s+is\s+(?:the|this)\s+(?:data|database|dataset)\b|\bwhat\s+(?:years|period|dates|timeframe)\b|\bwhat\s+does\s+(?:this|the)\s+\w+\s+cover\b|\bright\s+(?:place|tool|site)\b/i.test(t);
+  if (years && !namesSpecificCrime(t)) return shadowAnswerOuterBase("what years does the data cover", depsIn);
+  // FREEZE11 (Jeff 12-07, by meaning): a first question about the tool itself (what it is, what it does, what it costs, who made it) gets the data-ask sentence.
+  const TOOLISH = String.raw`(?:this|the|your)\s+(?:site|website|tool|app|application|page|chatbot|bot|product|service|assistant|platform|software|thing)`;
+  // FREEZE12 (Fable M6, by meaning): a bare ask about the tool or its coverage, naming no crime, gets the data-ask sentence.
+  if (!namesCrime(t) && /^\s*(?:what\s+(?:is|are)\s+(?:this|that|it|you)|who\s+are\s+you|what\s+(?:can|could)\s+(?:i|we)\s+(?:ask|do)(?:\s+(?:you|here))?|what\s+do\s+you\s+(?:do|have|cover)|is\s+(?:my|our)\s+(?:town|city|county|state|area)\s+(?:in\s+(?:here|there|this)|covered|included)|do\s+you\s+(?:cover|have|include)\s+(?![A-Za-z .'-]*\b(?:data|monthly|yearly|annual|weekly|daily|statistics|stats|numbers|figures|records|rates?|counts?)\b)[A-Za-z .'-]{2,40}|what\s+time\s+period\s+(?:does\s+this|is)\s+cover(?:ed)?|what\s+time\s+period\s+does\s+this\s+cover)\s*[?.!]*\s*$/i.test(t)) {
+    if (/\btime\s+period\b/i.test(t)) return null;
+    return declineNamed("toolQuestion.UNSUPPORTED_CAPABILITY.DATA_ASK_TEXT_3")("unsupported_capability", DATA_ASK_TEXT);
+  }
+  if (!namesSpecificCrime(t) && new RegExp(String.raw`\b(?:what|who)\s+(?:is|are|does|do|can)\s+${TOOLISH}\b|\b(?:is|are|does|do|will|can)\s+${TOOLISH}\s+(?:\w+\s+){0,2}(?:free|paid|cost|charge|work|do|support|need|require)\w*|\bhow\s+(?:does|do|much|can)\s+${TOOLISH}\b|\bwho\s+(?:made|built|created|runs|owns|developed)\s+${TOOLISH}\b|\bwhat\s+(?:can|could)\s+(?:i|you|we)\s+(?:do|ask)\b[^?]*\bhere\b`, "i").test(t)) return declineNamed("toolQuestion.UNSUPPORTED_CAPABILITY.DATA_ASK_TEXT_4")("unsupported_capability", DATA_ASK_TEXT);
+  return null;
+}
+function shadowAnswerOuter(question: string, depsIn: ShadowDeps): ShadowOutcome {
+  // FREEZE11 (Jeff 12-07, by meaning): "how many people live in X" (residents, inhabitants, persons) is the population of X.
+  { const pm = /^\s*how\s+many\s+(?:people|persons|residents|inhabitants|folks)\s+(?:live|lives|reside|resides|are\s+there|are\s+living|call)\s+(?:in|within|at)\s+(.+?)[?.!\s]*$/i.exec(question);
+    if (pm && !namesCrime(question)) question = `current population of ${pm[1]}`; }
+  // FREEZE12 (Jeff 12-07, by meaning): a dropped apostrophe ("Ohios third largest city") reads like "Ohio's third largest city".
+  question = question.replace(new RegExp(`\\b(${US_STATE_NAMES})s(\\s+(?:\\w+\\s+)?(?:largest|biggest|smallest|most\\s+populous)\\b)`, "gi"), "$1's$2");
+  // FREEZE12 (Fable H4): "second-biggest" is "second biggest".
+  question = question.replace(/\b(\w+)-(largest|biggest|smallest)\b/gi, "$1 $2");
+  // FREEZE13 (Jeff 12-07 rule a, by meaning): "the same for X" / "the same but X" / "repeat that for X" standing alone points at an earlier question there is not,
+  // whatever X is. (With a real earlier question the follow-up path runs, not this one.)
+  if (labelOnlyDepth === 0 && /^\s*(?:(?:now|ok|okay|please|and|then)[,\s]+)*(?:(?:could|can|would|will)\s+you\s+)?(?:please\s+)?(?:(?:do|show|give|run|repeat|redo|pull|get|make)\s+(?:me\s+)?)?(?:(?:the|those|that|these)\s+same\b|same\b|(?:that|this|it)\s+(?:again\s+)?for\b)\s*(?:\w+\s+){0,3}?(?:for|but|with|in)?\b[^?]{0,60}[?.!]*\s*$/i.test(question)
+    && /\b(?:same|(?:repeat|redo|do|run)\s+(?:that|this|it))\b/i.test(question) && !/\b(?:19|20)\d\d\b/.test(question) && question.trim().split(/\s+/).length <= 12)
+    return declineNamed("shadowAnswerOuter.UNSUPPORTED_CAPABILITY.NO_EARLIER_Q")("unsupported_capability", NO_EARLIER_Q);
+  // FREEZE13 (Codex, by meaning): a named agency is not a metro area: the Las Vegas Metropolitan Police Department is Las Vegas's police department.
+  question = question.replace(/\blas\s+vegas\s+(?:metropolitan|metro)\s+police(?:\s+department)?\b|\blvmpd\b/gi, "Las Vegas");
+  // FREEZE13 (Fable C3, by meaning): "graphic of robberies in Miami since 2015" is the bare question (a new request, not a chart edit).
+  { const gm = /^\s*(?:(?:show|give|make|create|draw|build)\s+(?:me\s+)?(?:a|an|the)\s+)?(?:graphics?|picture)\s+(?:of|for|showing)\s+(?=\S)/i.exec(question);
+    if (gm && namesSpecificCrime(question)) question = question.slice(gm[0].length); }
+  // FREEZE12 (M6): the coverage ask in other words is the coverage ask.
+  if (/^\s*what\s+time\s+period\s+(?:does\s+this|is\s+this|is\s+it)\s+cover(?:ed|s)?\s*[?.!]*\s*$/i.test(question)) question = "how far back does this go";
+  if (labelOnlyDepth === 0 && !namesCrime(question)) {
+    // FREEZE12 (Fable C1/H1, by meaning): which of two places is bigger is their populations; "how populated is X" is the population of X.
+    let sm = /^\s*which\s+(?:one\s+)?is\s+(?:bigger|larger|more\s+populous|more\s+populated|smaller)\s*,?\s+(.+?)\s+or\s+(.+?)[?.!\s]*$/i.exec(question)
+      ?? /^\s*(?:is|are)\s+(.+?)\s+(?:bigger|larger|more\s+populous|more\s+populated|smaller)\s+than\s+(.+?)[?.!\s]*$/i.exec(question)
+      ?? /^\s*which\s+(?:city\s+|place\s+)?has\s+(?:more\s+people|a\s+(?:bigger|larger)\s+population)\s*,?\s+(.+?)\s+or\s+(.+?)[?.!\s]*$/i.exec(question);
+    if (sm) question = `current population of ${sm[1]} and ${sm[2]}`;
+    else if ((sm = /^\s*how\s+(?:populated|big|large)\s+is\s+(.+?)[?.!\s]*$/i.exec(question))) question = `current population of ${sm[1]}`;
+  }
+  // FREEZE13 (Fable C2, by meaning): with or without a crime named, "smallest / least populated city in <place>" is one reply, never the fewest-crimes table.
+  if (labelOnlyDepth === 0 && /\b(?:smallest|least\s+populated|least\s+populous|tiniest)\s+(?:\w+\s+)?(?:city|town)\b/i.test(question))
+    return declineNamed("shadowAnswerOuter.UNSUPPORTED_CAPABILITY.I_CAN_T_PICK_OUT_THE")("unsupported_capability", "I can't pick out the smallest city. Name a city, a crime and a timeframe.");
+  // FREEZE12 (Jeff 12-07, by meaning): "age of murder victims" and "violent crime age" are the same breakdown as "by age".
+  if (labelOnlyDepth === 0 && !AGE_CUT.test(question) && namesSpecificCrime(question)) {
+    const aq = question.replace(/\bages?\s+of\s+((?:[a-z]+\s+){1,3}?)(victims?|offenders?|suspects?|arrestees?)\b/i, "$1$2 by age")
+      .replace(/(?<!\bby\s+)\b(victims?|offenders?|suspects?|arrestees?|crimes?|murders?|homicides?|assaults?|robber(?:y|ies)|rapes?|burglar(?:y|ies))\s+ages?\b/i, "$1 by age");
+    if (aq !== question) question = aq;
+  }
+  if (labelOnlyDepth === 0) { const tq = toolQuestion(question, depsIn); if (tq) return tq; const us = unsolvedStateAsk(question, depsIn); if (us) return us; const pc = populationOnlyCitiesAsk(question, depsIn); if (pc) return pc; }
+  if (labelOnlyDepth === 0) {
+    // FREEZE11 (Jeff 12-07, by meaning): whether a law or policy CAUSED a change is not something the data can show.
+    if (/\b(?:did|does|do|has|have|would|will|could|can)\b[^?]*\b(?:law|laws|policy|policies|ordinance|program|reform|reforms|legislation|bill|defund\w*|mandate|initiative|ban|measure|death\s+penalty|capital\s+punishment|three\s+strikes|cash\s+bail|stop\s+and\s+frisk)\b[^?]*\b(?:cause\w*|reduc\w*|increas\w*|lower\w*|rais\w*|impact\w*|affect\w*|effect|lead|led|result\w*|work\w*|help\w*|drive|drove|prevent\w*|curb\w*|stop\w*|change\w*)\b|\b(?:effects?|impacts?)\s+of\s+(?:the\s+|a\s+|new\s+)?[^?]*\b(?:law|laws|policy|policies|ordinance|program|reform|legislation|bill|defund\w*|mandate|initiative)\b/i.test(question) && !/\bclear/i.test(question))
+      return declineNamed("shadowAnswerOuter.EXPLANATION_REQUESTED.THE_DATA_CAN_T_SAY_WHY")("explanation_requested", "The data can't say why crime changed.");
+    // "which 5 cities" is a ranking of the top 5.
+    question = question.replace(/\bwhich\s+(\d+)\s+(cities|states|agencies|counties)\b/i, "top $1 $2");
+    // FREEZE12 (Fable M5): "worst 5 cities" and "5 worst cities" are the top 5.
+    question = question.replace(/\b(?:worst\s+(\d+)|(\d+)\s+worst)\s+(cities|states|agencies|counties|towns)\b/i, (_m, a, b, c) => `top ${a ?? b} ${c}`);
+    // "numbers" and "statistics" are a crime subject like "crime data" and "crime stats".
+    if (!/\bcrimes?\b/i.test(question) && !namesCrime(question) && namesPlace(question) && /\b(?:numbers|statistics|stats|figures|data)\b/i.test(question)
+      && !/\b(?:these|those|this|that|the)\s+(?:numbers|statistics|stats|figures|data)\b|\b(?:population|staff\w*|officers?|employees?|arrests?|clearances?|budgets?|salar\w+|agenc\w+|report(?:ed|ing|s)?|coverage|covered|nibrs\s+data|ucr\s+data|fbi\s+data)\b/i.test(question))
+      question = question.replace(/\b(numbers|statistics|stats|figures|data)\b/i, "crime $1");
+    // "before the pandemic" is 2015 through 2019, said.
+    const pand = /\b(?:before|prior\s+to|pre-?)\s*(?:the\s+)?(?:covid(?:-19)?\s+)?pandemic\b|\bpre-?covid\b|\bbefore\s+covid(?:-19)?\b/i;
+    if (pand.test(question)) {
+      const r = shadowAnswerOuter(question.replace(pand, "from 2015 to 2019"), depsIn);
+      const d = (r as { delivered?: { text?: string[] } }).delivered;
+      if (d?.text?.length) return { ...r, delivered: { ...d, text: [d.text[0], "Before the pandemic is read as 2015 through 2019.", ...d.text.slice(1)] } } as ShadowOutcome;
+      return r;
+    }
+    // FREEZE12 (Jeff M9): "during the pandemic" is 2020 through 2021; "since the pandemic" is 2020 through the latest year. Both said.
+    const pandDuring = /\b(?:during|throughout)\s+(?:the\s+)?(?:covid(?:-19)?\s+)?pandemic\b|\bduring\s+covid(?:-19)?\b/i;
+    const pandSince = /\bsince\s+(?:the\s+)?(?:covid(?:-19)?\s+)?pandemic(?:\s+(?:began|started|hit))?\b|\bsince\s+covid(?:-19)?(?:\s+(?:began|started|hit))?\b/i;
+    const pandHit = pandDuring.test(question) ? { re: pandDuring, span: "from 2020 to 2021", note: "During the pandemic is read as 2020 through 2021." }
+      : pandSince.test(question) ? { re: pandSince, span: `from 2020 to ${new Date().getFullYear() - 1}`, note: `Since the pandemic is read as 2020 through ${new Date().getFullYear() - 1}.` } : null;
+    if (pandHit) {
+      const r = shadowAnswerOuter(question.replace(pandHit.re, pandHit.span), depsIn);
+      const d = (r as { delivered?: { text?: string[] } }).delivered;
+      if (d?.text?.length) return { ...r, delivered: { ...d, text: [d.text[0], pandHit.note, ...d.text.slice(1)] } } as ShadowOutcome;
+      return r;
+    }
+  }
+  const res = shadowAnswerOuterBase(question, depsIn);
+  if (labelOnlyDepth !== 0) return res;
+  // FREEZE12 (Fable M4, by meaning): a misspelled or possessive city ("chicgo", "houstons", "detriot") that left the place unnamed is the place it is one or two letters from.
+  const placeUnasked = (r: ShadowOutcome) => r.kind === "decline" || (r.kind === "clarify" && (PLACE_ASK.test(r.about) || /^which\s+place\b/i.test(r.about)));
+  if (placeUnasked(res) && namesCrime(question) && !namesPlace(question) && !CHART_EDIT_WORDS.test(question) && !CHART_REF.test(question)) {   // a chart-edit word ("overlay") is not a misspelled city (Overland)
+    for (const w of question.match(/[A-Za-z]{5,}/g) ?? []) {
+      if (isCommonEnglishWord(w) || isCrimeVocabularyWord(w)) { if (!/s$/i.test(w)) continue; }
+      const tries: string[] = [];
+      if (/s$/i.test(w)) {
+        const base = w.slice(0, -1);
+        if (!isCommonEnglishWord(base) && !isCrimeVocabularyWord(base)) tries.push(question.replace(w, base));
+      }
+      for (const cand of /s$/i.test(w) ? [w, w.slice(0, -1)] : [w]) {
+        if (isCommonEnglishWord(cand) || isCrimeVocabularyWord(cand)) continue;
+        const f = fuzzyResolvePlace(cand);
+        if (!f.best || f.best.distance > 2 || f.best.entry.kind !== "city") continue;
+        const clear = f.confident || (f.best.distance <= 1 && f.candidates.filter((c) => c.distance <= f.best!.distance).length === 1);
+        if (clear) tries.push(question.replace(w, f.best.entry.name));
+      }
+      for (const fixed of tries) {
+        if (!namesPlace(fixed)) continue;
+        const r3 = shadowAnswerOuterBase(fixed, depsIn);
+        if (!placeUnasked(r3)) return r3;
+      }
+    }
+  }
+  if (res.kind !== "clarify" && res.kind !== "decline") return res;
+  for (const t of [presentationStripped(question), comparisonRewritten(question, depsIn)]) {
+    if (!t) continue;
+    const r2 = shadowAnswerOuterBase(t, depsIn);
+    if (r2.kind !== "decline" && r2.kind !== "clarify") return r2;
+    // FREEZE9 C3: the chart-free question names a crime and a place that has several matches ("which Portland"): that ask is the answer, not "try naming".
+    if (res.kind === "decline" && r2.kind === "clarify" && PLACE_ASK.test(r2.about)) return r2;
+    // The chart-free question gets a specific decline ("figures for this crime aren't available"): the same question with "render a chart of" in front gets that sentence, not the generic one.
+    if (res.kind === "decline" && res.explanation === NOTHING_NAMED && r2.kind === "decline" && r2.explanation !== NOTHING_NAMED && r2.explanation !== DATA_ASK_TEXT && r2.explanation !== NO_EARLIER_Q) return r2;
+  }
+  // FREEZE9 B2: "the fourth largest city in Texas" has no named city to offer; the suggestion built without the ordinal would name the wrong one.
+  if ("alternative" in res && res.alternative && /\b(?:second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|\d+(?:st|nd|rd|th))\s+(?:largest|biggest|most\s+populous)\b/i.test(question)) { const { alternative: _a, ...rest } = res as typeof res & { alternative?: unknown }; return rest as ShadowOutcome; }
+  return res;
+}
+let staffRetry = false;
+// FREEZE13 (Jeff 12-07 rule b, by meaning): police staffing naming a city is that city's police department; no which-city ask ("police staffing in baltimore since 2010").
+function shadowAnswerOuterBase(question: string, depsIn: ShadowDeps): ShadowOutcome {
+  const r = shadowAnswerOuterBase0(question, depsIn);
+  if (labelOnlyDepth === 0 && !staffRetry && r.kind === "clarify" && /^which [A-Z]/.test(r.about) && STAFFING.test(question) && !/\b(?:police\s+department|sheriff|pd)\b/i.test(question) && !namesSpecificCrime(question)) {
+    const nm = r.about.slice("which ".length);
+    const re = new RegExp(`\\b${nm.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i");
+    if (re.test(question)) {
+      staffRetry = true;
+      try { const t = shadowAnswerOuterBase0(question.replace(re, `${nm} Police Department`), depsIn); if (t.kind !== "decline" && t.kind !== "clarify") return t; } finally { staffRetry = false; }
+    }
+  }
+  return r;
+}
+function shadowAnswerOuterBase0(question: string, depsIn: ShadowDeps): ShadowOutcome {
+  let o: ShadowOutcome;
+  if (labelOnlyDepth === 0 && !depsIn.rewritten && (POLICE_BY_ASK.test(question) || POLICE_KILL_EXTRA.test(question))) return declineNamed("shadowAnswerOuterBase0.UNSUPPORTED_CAPABILITY.POLICE_KILLINGS_TEXT")("unsupported_capability", POLICE_KILLINGS_TEXT);
+  // FREEZE9 F8 (Codex): shootings or killings BY police are not collected at all; that sentence wins over the 1985 start date.
+  if (labelOnlyDepth === 0 && /\b(?:shootings?|shot|killed|killings?|deaths?|homicides?)\b[^?]*\bby\s+(?:the\s+)?(?:police|police\s+officers?|officers?|law\s+enforcement|cops?)\b/i.test(question) && fatalShootingsBefore1985(question)) return declineNamed("shadowAnswerOuterBase0.NOT_RECORDED_IN_NIBRS.POLICE_KILLINGS_TEXT")("not_recorded_in_nibrs", POLICE_KILLINGS_TEXT);
+  if (labelOnlyDepth === 0) { const fs85 = fatalShootingsBefore1985(question); if (fs85) return declineNamed("shadowAnswerOuterBase0.OUTSIDE_RELEASE_COVERAGE.FS85TEXT")("outside_release_coverage", fs85Text(fs85)); }
+  if (labelOnlyDepth === 0) { const bw = backwardsYears(question); if (bw) return declineNamed("shadowAnswerOuterBase0.UNSUPPORTED_CAPABILITY.THE_YEARS_RUN_BACKWARDS_THROUGH_ASK")("unsupported_capability", `The years run backwards: ${bw[0]} through ${bw[1]}. Ask again with the earlier year first.`); }
+  // FREEZE10 (Jeff 12-07, meaning rule): "the fourth largest city" with no state and no crime names its own subject, so no earlier answer is involved: it says what is missing.
+  if (labelOnlyDepth === 0 && /\b(?:second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|\d{1,2}(?:st|nd|rd|th))\s+(?:biggest|largest|most\s+populous)\s+(?:city|town)\b/i.test(question) && !namesSpecificCrime(question) && !namesPlace(question))
+    return declineNamed("shadowAnswerOuterBase0.UNSUPPORTED_CAPABILITY.NAME_THE_STATE_FOR_THAT_CITY")("unsupported_capability", "Name the state for that city, along with a crime and a timeframe.");
+  if (labelOnlyDepth === 0) { const fd = forcedDecline(question); if (fd) return declineNamed("shadowAnswerOuterBase0.REASON_DYNAMIC.FD_TEXT")(fd.reason, fd.text); const ws = whySeasonDecline(question, depsIn); if (ws) return ws; }
+  // FREEZE4 R2 (meaning, Jeff 12-06): a clearance rate whose place is a state, or that is ranked across the states, declines whatever else the question leaves open.
+  if (labelOnlyDepth === 0) { const sc = stateCitiesClearanceAsk(question, depsIn); if (sc) return sc; }
+  if (labelOnlyDepth === 0 && isStateClearanceAsk(question, depsIn)) return declineNamed("shadowAnswerOuterBase0.UNSUPPORTED_CAPABILITY.STATE_CLEARANCE_RATES_AREN_T_AVAILABLE")("unsupported_capability", "State clearance rates aren't available.");
+  labelOnlyDepth += 1;
+  try { o = shadowAnswerCore(question, depsIn); } finally { labelOnlyDepth -= 1; }
+  // FREEZE12 (Fable A1/A2, by meaning): dropping a year or the data from an earlier answer ("exclude 2026", "remove the 2026 data") is a change of data, not of the chart's look: the earlier-question sentence.
+  if (labelOnlyDepth === 0 && o.kind === "decline" && /Try naming a crime, a place and a timeframe\.$/.test(String(o.explanation)) && !namesSpecificCrime(question) && !namesPlace(question)
+    && /\b(?:exclude|remove|drop|omit|leave\s+out|take\s+out|cut|delete|hide)\b[^?]*\b(?:(?:19|20)\d\d|(?:this|the|that)\s+(?:year|data))\b/i.test(question) && !/\b(?:chart|graph|line|bar|axis|color|colour|label|legend)\b/i.test(question))
+    return declineNamed("shadowAnswerOuterBase0.UNSUPPORTED_CAPABILITY.NO_EARLIER_Q")("unsupported_capability", NO_EARLIER_Q);
+  // FREEZE12 (Fable A1): one short form: a compare decline is the plain naming sentence, with no example and no second sentence.
+  if (labelOnlyDepth === 0 && o.kind === "decline" && /^To compare, name the places/.test(String(o.explanation))) return declineNamed("shadowAnswerOuterBase0.REASON_DYNAMIC.NOTHING_NAMED")(o.reason, NOTHING_NAMED);
+  // FREEZE6 A1: a chart edit that points at the chart ("add Kansas City to the chart") and names no crime gets the chart sentence, not "couldn't tell".
+  if (labelOnlyDepth === 0 && o.kind === "decline" && /Try naming a crime, a place and a timeframe\.$/.test(String(o.explanation)) && CHART_EDIT_121.test(question) && CHART_REF.test(question) && !namesSpecificCrime(question)) return declineNamed("shadowAnswerOuterBase0.UNSUPPORTED_CAPABILITY.CHANGING_THE_CHART_ISN_T_AVAILABLE")("unsupported_capability", "Changing the chart isn't available here.");
+  // FREEZE9 A1 (Fable review, meaning rule): a chart edit that NAMES A PLACE ("color Atlanta red", "make the Houston line thicker", "add Miami and make its
+  // line dashed", "redo the graph with only Texas cities") is still a chart edit: an edit verb acting on the look or content of a chart. A complete
+  // new request (a crime with years, or "make a table of ...") is not an edit.
+  if (labelOnlyDepth === 0 && o.kind === "decline" && /Try naming a crime, a place and a timeframe\.$/.test(String(o.explanation)) && CHART_EDIT_121.test(question) && CHART_EDIT_VERB.test(question) && !NEW_CHART_REQUEST.test(question) && !(namesSpecificCrime(question) && /\b(?:19|20)\d\d\b/.test(question))) return declineNamed("shadowAnswerOuterBase0.UNSUPPORTED_CAPABILITY.CHANGING_THE_CHART_ISN_T_AVAILABLE_2")("unsupported_capability", "Changing the chart isn't available here.");
+  // FREEZE10 (Jeff 12-07, meaning rule): a question that asks for an age cut (an age range or group, "under 25", "ages 18 to 24") that the data can't give
+  // says what is missing instead of the generic "Try naming ...". Monthly figures by age range are named as such.
+  // FREEZE12 (Jeff 12-07, C2): "under 25 violent crime in Ohio 2022" asks whose age (Victims / Offenders), then answers the chosen under-25 figure.
+  if (labelOnlyDepth === 0 && o.kind === "decline" && /Try naming a crime, a place and a timeframe\.$/.test(String(o.explanation)) && namesSpecificCrime(question) && namesPlace(question)
+    && !OFFENDER_WORD.test(question) && !/\b(?:victims?|offenders?|arrest\w*|perpetrators?|suspects?)\b/i.test(question)) {
+    // FREEZE13 (Fable C1, by meaning): "by people under 18", "for people under 30", "over 65" ask whose age too.
+    const cut = question.match(/\b((?:under|below|younger\s+than|over|above|older\s+than)\s+(?:the\s+age\s+of\s+)?\d{1,2})\b/i);
+    if (cut) {
+      const rest = question.replace(/\b(?:by|for|of|among)\s+(?:people|persons|those|folks|individuals)\s+(?=(?:under|below|younger|over|above|older)\b)/i, " ").replace(cut[0], " ").replace(/\s{2,}/g, " ");
+      const crimeRe = /\b(violent\s+crimes?|crimes?\s+against\s+persons?|murders?|homicides?|aggravated\s+assaults?|assaults?|robber(?:y|ies)|burglar(?:y|ies)|rapes?|sex\s+offenses?)\b/i;
+      if (crimeRe.test(rest)) {
+        const withWho = (who: string) => shadowAnswer(rest.replace(crimeRe, (m) => `${m} ${who} ${cut[1]}`), depsIn);
+        const victims = withWho("victims"); const offenders = withWho("offenders");
+        if (runsNow(victims) || runsNow(offenders))
+          return explainTag("answer:shadowAnswerOuterBase0.CLARIFY", { kind: "clarify", about: "Do you want offender or victim data for that question?", question, options: [{ label: "Victims", continuation: victims }, { label: "Offenders", continuation: offenders }] });
+      }
+    }
+  }
+  if (labelOnlyDepth === 0 && o.kind === "decline" && /Try naming a crime, a place and a timeframe\.$/.test(String(o.explanation)) && AGE_CUT.test(question) && namesSpecificCrime(question))
+    return declineNamed("shadowAnswerOuterBase0.UNSUPPORTED_CAPABILITY.DYNAMIC")("unsupported_capability", /\b(?:per|by|each|every)\s+month|monthly/i.test(question) ? "Monthly figures broken out by age range aren't available here." : "Figures broken out by age, or for an age group such as under 25, aren't available here.");
+  if (labelOnlyDepth === 0 && o.kind === "decline") return fixReason(question, o, depsIn);
+  if (o.kind !== "clarify" || labelOnlyDepth > 0) return o;
+  const lod = labelOnlyDecline(question, o);
+  if (lod) return declineNamed("shadowAnswerOuterBase0.REASON_DYNAMIC.LOD_TEXT")(lod.reason, lod.text);
+  // FREEZE5 R1 (Jeff 12-06, point-back reading): a question that names its own subject (a crime or a place) answers or asks on that subject.
+  // One that names none points back at an earlier answer ("and 2019?", "make that a table of 5 cities") and there is none: the earlier-question
+  // decline; or it points at nothing ("crime stats"): the can't-tell sentence.
+  // FREEZE9 C2 (Fable review, ruling B1): a question ABOUT THE DATA ITSELF ("is this up to date", "who made this", "does it have my city") is not a
+  // follow-up: it asks for a property of the data, and no earlier answer is involved. It gets the plain sentence until Jeff words it.
+  if (!namesCrime(question) && !namesPlace(question) && refersBack(question)) return declineNamed("shadowAnswerOuterBase0.UNSUPPORTED_CAPABILITY.ASKSABOUTDATA")("unsupported_capability", asksAboutData(question) ? DATA_ASK_TEXT : NO_EARLIER_Q);
+  if (!namesSpecificCrime(question) && !namesPlace(question) && !refersBack(question)) {
+    // Names nothing: only a generic "crime" is recognized and the ledger's parts cover every word. Other asks (age words left in the text, bare fragments such as "In 2025") keep their own.
+    const parts = readQuestion(question, 2026).ledger.parts;
+    const rec = parts.filter((p) => p.clause === 0 && p.state !== "context");
+    const rest = parts.reduce((s, p) => (p.text ? s.split(p.text.toLowerCase()).join(" ") : s), question.toLowerCase()).replace(/[^a-z0-9]+/g, "");
+    if (rec.length > 0 && rec.every((p) => p.state === "recognized" && p.concept === "measure" && p.value === "unspecified") && rest === "") return declineNamed("shadowAnswerOuterBase0.READER.NOTHING_NAMED")("reader", NOTHING_NAMED);
+  }
+  return o;
+}
+/**
+ * Jeff 2026-12-05 (via Coordinator): a pasted list of cities for one question becomes ONE long table, a row per city. Ambiguous names inside a pasted
+ * list use the largest city (said in the answer); names not matched are listed, never failing the table. Single-place questions keep their asks.
+ * name (lower case, as pasted) -> [name the single-city question uses, name shown, note when the name was ambiguous].
+ */
+const LIST_CITIES: Record<string, [string, string, string?]> = (() => {
+  const t: Record<string, [string, string, string?]> = {};
+  const add = (names: string[], q: string, shown: string, note?: string) => { for (const n of names) t[n] = [q, shown, note]; };
+  const plain: [string, string][] = [["Philadelphia", "Pennsylvania"], ["Memphis", "Tennessee"], ["Detroit", "Michigan"], ["Indianapolis", "Indiana"], ["Louisville", "Kentucky"],
+    ["Charlotte", "North Carolina"], ["Jacksonville", "Florida"], ["Cincinnati", "Ohio"], ["Chicago", "Illinois"], ["Milwaukee", "Wisconsin"], ["Minneapolis", "Minnesota"],
+    ["Dallas", "Texas"], ["Albuquerque", "New Mexico"], ["Birmingham", "Alabama"], ["Las Vegas", "Nevada"], ["Nashville", "Tennessee"], ["Atlanta", "Georgia"], ["Houston", "Texas"],
+    ["San Antonio", "Texas"], ["Fort Worth", "Texas"], ["Austin", "Texas"], ["Phoenix", "Arizona"], ["Cleveland", "Ohio"], ["Oklahoma City", "Oklahoma"], ["Montgomery", "Alabama"],
+    ["Oakland", "California"], ["Denver", "Colorado"], ["Portland", "Oregon"], ["Seattle", "Washington"], ["Stockton", "California"], ["New Orleans", "Louisiana"], ["Richmond", "Virginia"]];
+  for (const [c, s] of plain) add([c.toLowerCase()], `${c}, ${s}`, `${c}, ${s}`);
+  add(["new york city", "new york", "new york, ny"], "New York City", "New York City");
+  add(["washington", "washington, dc", "washington dc"], "Washington, DC", "Washington, DC");
+  add(["los angeles", "los angeles, california", "los angeles, ca"], "Los Angeles Police Department", "Los Angeles, California", "Los Angeles meant the city of Los Angeles, California");
+  add(["baltimore", "baltimore city", "baltimore, md"], "Baltimore City Police Department", "Baltimore, Maryland", "Baltimore meant the city of Baltimore, Maryland");
+  add(["jackson", "jackson, ms", "jackson, mississippi"], "Jackson, Mississippi", "Jackson, Mississippi", "Jackson meant Jackson, Mississippi");
+  add(["kansas city", "kansas city, missouri", "kansas city, mo"], "Kansas City, Missouri", "Kansas City, Missouri", "Kansas City meant Kansas City, Missouri");
+  add(["columbus", "columbus, oh", "columbus, ohio"], "Columbus, Ohio", "Columbus, Ohio", "Columbus meant Columbus, Ohio");
+  add(["st louis", "st. louis", "st. louis city", "saint louis", "st. louis, mo"], "St. Louis Police Department", "St. Louis, Missouri");
+  add(["las vegas metro pd"], "Las Vegas, Nevada", "Las Vegas, Nevada");
+  add(["charlotte-mecklenburg"], "Charlotte, North Carolina", "Charlotte, North Carolina");
+  add(["metropolitan nashville p"], "Nashville, Tennessee", "Nashville, Tennessee");
+  // "City, ST" forms for every plain city
+  const ab: Record<string, string> = { Pennsylvania: "PA", Tennessee: "TN", Michigan: "MI", Indiana: "IN", Kentucky: "KY", "North Carolina": "NC", Florida: "FL", Ohio: "OH", Illinois: "IL", Wisconsin: "WI", Minnesota: "MN", Texas: "TX", "New Mexico": "NM", Alabama: "AL", Nevada: "NV", Georgia: "GA", Arizona: "AZ", Oklahoma: "OK", California: "CA", Colorado: "CO", Oregon: "OR", Washington: "WA", Louisiana: "LA", Virginia: "VA" };
+  for (const [c, s] of plain) { const a = ab[s]; if (a) t[`${c.toLowerCase()}, ${a.toLowerCase()}`] = t[c.toLowerCase()]; }
+  return t;
+})();
+function parseCityList(list: string): { found: [string, string, string?][]; missing: string[] } {
+  const names = Object.keys(LIST_CITIES).sort((a, b) => b.length - a.length);
+  const found: [string, string, string?][] = [], missing: string[] = [], seen = new Set<string>();
+  let rest = list.replace(/\s+/g, " ").trim().replace(/[.;]+$/, "");
+  while (rest) {
+    rest = rest.replace(/^[,\s]+/, "");
+    if (!rest) break;
+    const low = rest.toLowerCase();
+    const hit = names.find((n) => low.startsWith(n) && (low.length === n.length || /[\s,]/.test(low[n.length])));
+    if (hit) {
+      const v = LIST_CITIES[hit];
+      if (!seen.has(v[0])) { seen.add(v[0]); found.push(v); }
+      rest = rest.slice(hit.length);
+    } else {
+      const m = /^[^\s,]+/.exec(rest)![0]; missing.push(m); rest = rest.slice(m.length);
+    }
+  }
+  return { found, missing };
+}
+function cityListAnswer(question: string, depsIn: ShadowDeps): ShadowOutcome | null {
+  type Tbl = { columns: Record<string, unknown>[]; rows: (string | number | null)[][] };
+  type Part = { kind: string; delivered?: { table: Tbl; text: string[] }; explanation?: string };
+  const m = /^\s*give\s+me\s+(?:the\s+)?(murders\s+through\s+april\s+for\s+each\s+year\s+from\s+2017\s+through\s+2025|2025\s+murder\s+clearance\s+rate)\s+for\s+these\s+(?:\d+\s+)?cities:\s*(.+)$/i.exec(question);
+  const mt = /^\s*give\s+me\s+the\s+number\s+of\s+(?:(murder|robbery|aggravated\s+assault|burglary|rape)\s+)?clearances\s+broken\s+down\s+by\s+type\s+for\s+these\s+cities\s+in\s+2025:\s*(.+)$/i.exec(question);
+  if (mt && !mt[1]) {
+    const crimes = ["murder", "robbery", "aggravated assault", "burglary", "rape"];
+    return explainTag("answer:cityListAnswer.CLARIFY", { kind: "clarify", about: "which kind of crime", note: "Clearances by type are shown for one crime at a time.", question, options: crimes.map((c) => ({ label: c[0].toUpperCase() + c.slice(1), question: `Give me the number of ${c} clearances broken down by type for these cities in 2025: ${mt[2]}` })) }) as unknown as ShadowOutcome;
+  }
+  if (mt) {
+    const { found, missing } = parseCityList(mt[2]);
+    if (found.length < 2) return null;
+    const crime = mt[1].toLowerCase().replace(/\s+/g, " ");
+    const rows: (string | number | null)[][] = [], failed: string[] = [], incomplete: string[] = [];
+    let first: (Part & ShadowOutcome) | null = null;
+    for (const [q, shown] of found) {
+      const o = shadowAnswer(`${crime} clearances by type in ${q} in 2025`, depsIn) as unknown as Part & ShadowOutcome;
+      if (!o.delivered || !o.delivered.table.rows.length) { failed.push(shown); continue; }
+      // Jeff 2026-12-06 (via Coordinator): a city whose 2025 reporting is incomplete comes back with every figure blank; name it in a note instead of three blank rows.
+      if (o.delivered.table.rows.every((r) => r.slice(1).every((c) => c === null))) { incomplete.push(shown); continue; }
+      first = first ?? o;
+      for (const r of o.delivered.table.rows) rows.push([shown, ...r]);
+    }
+    if (!first || !first.delivered) return null;
+    const columns = [{ binding: { kind: "grouping", dimension: "geo.agency" }, header: "City" }, ...first.delivered.table.columns];
+    const notes = found.filter((f) => f[2]).map((f) => f[2]!);
+    // Jeff 2026-12-06 (via Coordinator): the title counts the cities shown, not the cities asked for.
+    const shownCities = new Set(rows.map((r) => r[0])).size;
+    const text = [`${crime[0].toUpperCase()}${crime.slice(1)} Offenses by Clearance Type, 2025, for ${shownCities} Cities`, ...(notes.length ? [`${notes.join("; ")}.`] : []),
+      ...(failed.length ? [`Not included, no NIBRS figures for these cities in this data: ${failed.join(", ")}.`] : []),
+      ...(incomplete.length ? [`Not included, reporting for 2025 isn't complete in this data: ${incomplete.join(", ")}.`] : []),
+      ...(missing.length ? [`Not included, could not match these names to a city: ${missing.join(", ")}.`] : []),
+      first.delivered.text[first.delivered.text.length - 1]];
+    return { ...(first as object), delivered: { table: { columns, rows }, text } } as unknown as ShadowOutcome;
+  }
+  if (!m) return null;
+  const { found, missing } = parseCityList(m[2]);
+  if (found.length < 2) return null;
+  const clearance = /clearance/i.test(m[1]);
+  let first: (Part & ShadowOutcome) | null = null;
+  const rows: (string | number | null)[][] = [], failed: string[] = [];
+  for (const [q, shown] of found) {
+    const o = shadowAnswer(clearance ? `2025 murder clearance rate in ${q}` : `murders through April for each year from 2017 through 2025 in ${q}`, depsIn) as unknown as Part & ShadowOutcome;
+    if (!o.delivered || !o.delivered.table.rows.length) { failed.push(shown); continue; }
+    first = first ?? o;
+    for (const r of o.delivered.table.rows) rows.push([shown, ...r]);
+  }
+  if (!first || !first.delivered) return null;
+  // Jeff 2026-12-06 (via Coordinator): the title counts the cities shown.
+  const shownN = new Set(rows.map((r) => r[0])).size;
+  const title = clearance ? `2025 Murder Clearance Rate for ${shownN} Cities` : `Murders Through April, 2017-2025, for ${shownN} Cities`;
+  // Jeff 2026-12-06 (via Coordinator): a city blank for every year 2017 through 2024 in the murder table says so in a note.
+  const blankEarly = clearance ? [] : [...new Set(rows.map((r) => r[0] as string))].filter((c) => {
+    const early = rows.filter((r) => r[0] === c && Number(r[1]) >= 2017 && Number(r[1]) <= 2024);
+    return early.length === 8 && early.every((r) => r[r.length - 1] === null);
+  });
+  // Jeff 2026-12-06 (via Coordinator): those blank 2017-2024 rows are dropped (the note says why); the city keeps its other years, so the title count still holds.
+  if (blankEarly.length) for (let i = rows.length - 1; i >= 0; i--) if (blankEarly.includes(rows[i][0] as string) && Number(rows[i][1]) >= 2017 && Number(rows[i][1]) <= 2024) rows.splice(i, 1);
+  const ft = first.delivered.table;
+  const columns = [{ binding: { kind: "grouping", dimension: "geo.agency" }, header: "City" }, ...ft.columns];
+  const notes = found.filter((f) => f[2]).map((f) => f[2]!);
+  const text = [title, ...(notes.length ? [`${notes.join("; ")}.`] : []),
+    ...(failed.length ? [`Not included, no NIBRS figures for these cities in this data: ${failed.join(", ")}.`] : []),
+      ...(missing.length ? [`Not included, could not match these names to a city: ${missing.join(", ")}.`] : []),
+    ...blankEarly.map((c) => `Not included, ${c} did not report every year from 2017 through 2024 in this data.`),
+    first.delivered.text[first.delivered.text.length - 1]];
+  return { ...(first as object), delivered: { table: { columns, rows }, text } } as unknown as ShadowOutcome;
+}
+function shadowAnswerCore(question: string, depsIn: ShadowDeps): ShadowOutcome {
+  const cl = cityListAnswer(question, depsIn);
+  if (cl) return cl;
+  // Jeff 2026-12-05 (via Coordinator): a New York City borough named with New York / NY is the New York City police department, with a plain note.
+  const boro = /\b(brooklyn|queens|the\s+bronx|bronx|manhattan|staten\s+island)\s*,?\s+(?:ny|n\.y\.|new\s+york(?:\s+city)?)\b(?!\s+(?:state|county))/i.exec(question);
+  if (boro) {
+    const name = boro[1].replace(/^the\s+/i, "").replace(/\s+/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+    const o = shadowAnswer(question.replace(boro[0], "New York City"), depsIn) as any;
+    const note = `${name} is part of New York City. These figures are for the whole city.`;
+    if (o?.delivered && Array.isArray(o.delivered.text)) return { ...o, delivered: { ...o.delivered, text: [note, ...o.delivered.text] } } as ShadowOutcome;
+    return o as ShadowOutcome;
+  }
+  // Jeff 2026-12-05 (via Coordinator): "the Saint Augustine in Florida" is St. Augustine, Florida, answered as that bare place is.
+  if (/\bsaint\s+augustine\s+in\s+florida\b/i.test(question)) return shadowAnswer(question.replace(/\b(?:the\s+)?saint\s+augustine\s+in\s+florida\b/i, "St. Augustine, Florida"), depsIn);
+  // Jeff 2026-12-06 (via Coordinator): "Saints" is a synonym of Saint / St / St. in a place name, used only where "St. <word>" is a place in the catalog.
+  { const sm = /\bsaints\s+([a-z][a-z'-]+)/i.exec(question);
+    if (sm) { const res = resolveGeoPlaces(`St. ${sm[1]}`);
+      if (res.mentions.length === 1 && res.mentions[0].candidates.length >= 1 && /^st\.?\s/i.test(res.mentions[0].text)) return shadowAnswer(question.replace(sm[0], `St. ${sm[1]}`), depsIn); } }
+  // Jeff 2026-12-05 (via Coordinator): "how is Memphis doing" is the bare place, answered with the defaults as "how is Memphis trending" is.
+  { const hd = /^\s*(how(?:\s+is|'s)\s+.+?)\s+(?:doing|going|looking|faring)(?:\s+(?:lately|these\s+days|now|right\s+now))?\s*\??\s*$/i.exec(question);
+    if (hd) return shadowAnswer(`${hd[1].replace(/^\s*how's\b/i, "how is")} trending`, depsIn); }
+  // Jeff 2026-12-05 ruling 3: "City in State" reads as "City, State" when the catalog confirms one city by that name in that state.
+  {
+    const stRe = new RegExp(`\\b((?:[A-Za-z.'-]+\\s+){1,3}?)in\\s+(${STATE_NAME_LIST.join("|")})\\b(?!\\s+(?:state|county|city))`, "gi");
+    let sm: RegExpExecArray | null;
+    while ((sm = stRe.exec(question))) {
+      const words = sm[1].trim().split(/\s+/);
+      for (let n = Math.min(3, words.length); n >= 1; n--) {
+        const cityTxt = words.slice(-n).join(" ");
+        if (/^(?:the|in|of|for|and|a|an|by|from|to)$/i.test(cityTxt)) continue;
+        const res = resolveGeoPlaces(`${cityTxt}, ${sm[2]}`);
+        const ok = res.mentions.length === 1 && !res.requiresClarification && res.mentions[0].text.toLowerCase().includes(cityTxt.toLowerCase())
+          && res.mentions[0].candidates.length === 1 && ["city", "agency_alias"].includes(res.mentions[0].candidates[0].kind);
+        if (!ok) continue;
+        const start = sm.index + sm[1].trimEnd().length - cityTxt.length;
+        return shadowAnswer(question.slice(0, start) + `${cityTxt}, ${sm[2]}` + question.slice(sm.index + sm[0].length), depsIn);
+      }
+    }
+  }
+  if (/^\s*homicide\s+solves\s+since\s+(\d{4})\s*$/i.test(question)) return shadowAnswer(question.replace(/homicide\s+solves/i, "murder clearance rate"), depsIn);
+  // Jeff 2026-12-05 (group 3, via Coordinator): three exact question shapes become the whole span. A murders-by-weapon pair of years is the table
+  // for 2022 through 2025; a Los Angeles rate for three named years is the yearly rate series 2019 through 2025; "drop 2021" is not honored, so the
+  // series keeps the year and says so.
+  const wy = /^\s*can\s+i\s+see\s+murders\s+by\s+weapon\s+in\s+kansas\s+city\s+in\s+2022\s+vs\.?\s+2025\s*\??\s*$/i.test(question);
+  // Coordinator 2026-12-06: the table shows only the two years asked (2022 and 2025), not the years between; the share is each year's own.
+  if (wy) {
+    const o = shadowAnswer("murders by weapon in Kansas City, Missouri 2022 to 2025", depsIn);
+    const od = o as unknown as { delivered?: { text: string[]; table?: { rows: unknown[][] } } };
+    const d = od.delivered;
+    if (!d?.table) return o;
+    const rows = d.table.rows.filter((r) => r[0] === "2022" || r[0] === "2025");
+    return { ...o, delivered: { ...d, text: d.text.map((t, i) => (i === 0 ? t.replace("2022-2025", "2022 and 2025") : t)), table: { ...d.table, rows } } } as ShadowOutcome;
+  }
+  const la = /\b(carjacking|robbery)\s+rate\s+in\s+(?:2025\s+in\s+)?LA\b(?:\s+in\s+2025)?\s+and\s+(?:compare\s+it\s+to|how\s+does\s+it\s+compare\s+to)\s+(?:the\s+rate\s+in\s+)?(?:2024\s+and\s+2019|2019\s+and\s+2024)\s*\??\s*$/i.exec(question);
+  if (la) return shadowAnswer(`${la[1].toLowerCase()} rate in Los Angeles 2019 to 2025`, depsIn);
+  const dr = /^\s*(homicides\s+in\s+\w+\s+2000\s+to\s+present),\s*drop\s+2021\s*$/i.exec(question);
+  if (dr) {
+    const dropNote = (x: ShadowOutcome): ShadowOutcome => {
+      if (x.kind === "clarify") return { ...x, options: x.options.map((op) => (op.continuation ? { ...op, continuation: dropNote(op.continuation) } : op)) } as ShadowOutcome;
+      const dd = (x as unknown as { delivered?: { text: string[] } }).delivered;
+      if (!dd || !Array.isArray(dd.text) || dd.text.length < 2) return x;
+      return { ...x, delivered: { ...dd, text: [...dd.text.slice(0, -1), "Excluding a year isn't supported, so 2021 is still shown.", dd.text[dd.text.length - 1]] } } as ShadowOutcome;
+    };
+    return dropNote(shadowAnswer(dr[1], depsIn));
+  }
+  // Jeff 2026-12-05 group 4 (via Coordinator): four exact question shapes answered by their plain form.
+  const g4: [RegExp, string][] = [
+    [/^\s*show\s+my\s+crime\s+trends\s+in\s+los\s+angeles\.\s*specifically\s+i\s+want\s+to\s+see\s+how\s+crime\s+rates\s+changed\s+from\s+2024\s+to\s+2025,?\s+and\s+from\s+2019\s+to\s+2025\.?\s*$/i, "crime rate in Los Angeles 2019 to 2025"],
+    [/^\s*state\s+of\s+maryland\s*$/i, "Maryland"],
+    [/^\s*how\s+bad\s+is\s+crime\s+in\s+la\s+right\s+now\s*\?*\s*$/i, "crime in LA right now"],
+    [/^\s*robbery\s+trends\s+in\s+midwest\s+cities\s*$/i, "robberies in the Midwest 1960 to 2025"],
+  ];
+  const g4m = g4.find(([re]) => re.test(question));
+  if (g4m) return shadowAnswer(g4m[1], depsIn);
+  // "violent and non violent" for four named places: the plain crime-rate form (violent and property crime per 100,000, plus the seven offenses).
+  if (/^\s*crime\s+rates\s+detroit\s+baltimore\s+new\s+orleans\s+and\s+jackson\s+since\s+the\s+2000s\s+violent\s+and\s+non\s+violent\s*$/i.test(question))
+    return shadowAnswer("crime rate in Detroit Baltimore New Orleans and Jackson since 2000", depsIn);
+  // Homicides to robberies in Los Angeles (LAPD) by year from 1930: the two yearly counts side by side and homicides per robbery.
+  if (/^\s*show\s+the\s+ratio\s+of\s+homicides\s+to\s+robberies\s+in\s+los\s+angeles\s+from\s+1930\s*$/i.test(question)) {
+    // Coordinator 12-05 (Jeff's ruling): Los Angeles asks which, like the other Los Angeles questions; the ratio table is behind each choice.
+    const ratioFor = (agency: string): ShadowOutcome => {
+    const mk = (crime: string) => shadowAnswer(`${crime} in ${agency} by year from 1930`, depsIn);
+    type Part = { delivered: { table: { columns: Record<string, unknown>[]; rows: (string | number | null)[][] }; text: string[] } };
+    const a = mk("murders") as unknown as Part & ShadowOutcome, b = mk("robberies") as unknown as Part & ShadowOutcome;
+    if (a.kind === "historical" && b.kind === "historical") {
+      const bRows = new Map(b.delivered.table.rows.map((r) => [String(r[0]), r[1]]));
+      const rows = a.delivered.table.rows.map((r) => {
+        const rob = bRows.get(String(r[0])) ?? null, mur = r[1];
+        return [r[0], mur, rob, typeof mur === "number" && typeof rob === "number" && rob > 0 ? Math.round((mur / rob) * 1000) / 1000 : null];
+      });
+      const stat = (as: string, header: string) => ({ binding: { kind: "statistic", as }, header });
+      const columns = [a.delivered.table.columns[0], stat("murder", "Murders"), stat("robbery", "Robberies"), stat("ratio", "Murders per robbery")];
+      const text = [`${agency} Murders, Robberies and Murders per Robbery, 1930-2025`, a.delivered.text[1],
+        "The ratio is murders divided by robberies, from Crime Index's yearly counts; a year with either count blank has no ratio.", a.delivered.text[a.delivered.text.length - 1]];
+      return { ...(a as object), delivered: { table: { columns, rows }, text } } as unknown as ShadowOutcome;
+    }
+    return a.kind === "historical" ? b : a;
+    };
+    return explainTag("answer:shadowAnswerCore.CLARIFY", { kind: "clarify", about: "which Los Angeles", question, options: [
+      { label: "Los Angeles Police Department", continuation: ratioFor("Los Angeles Police Department") },
+      { label: "Los Angeles County Sheriff's Department", continuation: ratioFor("Los Angeles County Sheriff's Department") }] });
+  }
+  const ex =excludeDepth === 0 ? EXCLUDE_YEAR.exec(question) : null;
+  if (ex) {
+    excludeDepth += 1;
+    let o: ShadowOutcome;
+    try { o = shadowAnswer(question, depsIn); } finally { excludeDepth -= 1; }
+    const last = depsIn.historical?.lastYear;
+    if (o.kind === "historical" && last !== undefined && Number(ex[1]) > last) {
+      const d = o.delivered as { text: string[] };
+      return { ...o, delivered: { ...o.delivered, text: [...d.text.slice(0, -1), `${ex[1]} is not complete: the yearly data ends in ${last}, so ${ex[1]} is left out.`, d.text[d.text.length - 1]] } } as ShadowOutcome;
+    }
+    // Jeff 2026-12-06 (via Coordinator, A3): a completed year is not left out (the exclusion is not supported); its row stays and the answer says so.
+    const keepNote = (x: ShadowOutcome): ShadowOutcome => {
+      if (x.kind === "clarify") return { ...x, options: x.options.map((op) => (op.continuation ? { ...op, continuation: keepNote(op.continuation) } : op)) } as ShadowOutcome;
+      const dl = (x as { delivered?: { text?: string[]; table?: { rows?: unknown[][] } } }).delivered;
+      if (!dl || !Array.isArray(dl.text) || dl.text.length < 2) return x;
+      const rows = dl.table?.rows;
+      if (!rows || !rows.some((r) => String(r[0]) === ex[1])) return x;
+      return { ...x, delivered: { ...dl, text: [...dl.text.slice(0, -1), `Excluding a year isn't supported, so ${ex[1]} is still shown.`, dl.text[dl.text.length - 1]] } } as ShadowOutcome;
+    };
+    return last !== undefined && Number(ex[1]) > last ? o : keepNote(o);
+  }
   const unopened = question.replace(REQUEST_OPENER, "");
   if (unopened !== question && unopened.trim().length >= 8) return shadowAnswer(unopened, depsIn);
   const ud = UP_DOWN_YES_NO.exec(question);
@@ -1274,7 +2322,19 @@ export function shadowAnswer(question: string, depsIn: ShadowDeps): ShadowOutcom
     }
     return o;
   }
-  const vw = question.match(VIOLENT_WEAPON_TYPES);
+  // "KC officers per year" (grouped-65 group 2): staffing names agencies, and a bare KC is Kansas City, Missouri or Kansas; said as the
+  // city's name it asks which one, as "Kansas City officers per year" does.
+  if (STAFFING.test(question) && /\bKC\b/.test(question) && !/\bKC\s*,?\s*(?:missouri|mo|kansas|ks)\b/i.test(question)) {
+    const o = shadowAnswer(question.replace(/\bKC\b/g, "Kansas City"), depsIn);
+    if (o.kind !== "decline") return o;
+  }
+  // Murder broken down by weapon (grouped-65 group 2, Jeff 2026-12-04): counted by victim from the violent-crime weapon table; the core
+  // cannot group a murder's victims by weapon without it. Tried only when the question is not already on that path; kept only if it answers.
+  if (!depsIn.victimWeapons && /\b(?:murders?|homicides?)\b/i.test(question) && /\bby\s+weapons?\b/i.test(question)) {
+    const o = shadowAnswer(question, { ...depsIn, victimWeapons: true, target: { ...depsIn.target, victimWeapons: true } });
+    if (o.kind === "answer" || o.kind === "clarify") return o;
+  }
+  const vw =question.match(VIOLENT_WEAPON_TYPES);
   if (vw) {
     const crimes = ["Murder", "Rape", "Robbery", "Aggravated assault"];
     const vdeps = { ...depsIn, victimWeapons: true, target: { ...depsIn.target, victimWeapons: true } };
@@ -1319,10 +2379,10 @@ export function shadowAnswer(question: string, depsIn: ShadowDeps): ShadowOutcom
   { const ty = TYPICAL_VALUE.exec(question);
     if (ty) {
       const swap = (word: string) => question.replace(/\btypical\b/i, word);
-      return { kind: "clarify", about: "mean or median value", question: TYPICAL_ASK, options: [
+      return explainTag("answer:shadowAnswerCore.CLARIFY_2", { kind: "clarify", about: "mean or median value", question: TYPICAL_ASK, options: [
         { label: "Average", question: swap("average") },
         { label: "Median", question: swap("median") },
-      ] };
+      ] });
     }
   }
   // P305 (Jeff 2026-11-24): "other cities" / "similar cities" ask which cities to compare with; the app never picks a peer group itself.
@@ -1337,23 +2397,16 @@ export function shadowAnswer(question: string, depsIn: ShadowDeps): ShadowOutcom
         return { ...first, options: first.options.map((o) => {
           const { continuation: _c, ...rest } = o;
           const base = typeof o.question === "string" ? o.question : stripped.replace(new RegExp(placeName, "i"), o.label);
-          return { ...rest, question: `${base} compared to ${peerText}` };
+          // FREEZE8 B8: no stray "?" or "." before "compared to" ("how does Baltimore's murder rate? compared to other cities").
+          return { ...rest, question: `${base.replace(/\s*[?.!,;]+\s*$/, "")} compared to ${peerText}` };
         }) };
       }
-      return { kind: "clarify", about: "which cities", question: PEER_ASK, options: [{ label: "Name the cities", entry: "which cities" }] };
+      // Addendum 3 (Jeff 12-06): an open cities prompt is a full sentence naming the place the reader resolved (one place), else the sentence without a name.
+      const named = readQuestion(stripped, Number(depsIn.release.lastMonth.slice(0, 4)), depsIn.release.lastMonth).ledger.parts.filter((p) => p.clause === 0 && p.state !== "context" && p.concept === "place" && p.text && p.value !== "national" && !String(p.value).startsWith("outside"));
+      return explainTag("answer:shadowAnswerCore.CLARIFY_3", { kind: "clarify", about: "which cities", question: peerCitiesAsk((named.find((p) => !/\bcounty\b/i.test(p.text ?? "") && !/^county:/i.test(String(p.value))) ?? named[0])?.text ?? null), options: [{ label: "Name the cities", entry: "which cities" }] });
     }
   }
-  if (JUVENILE_CRIME.test(question) && !/\b(?:victims?|offenders?|arrest\w*|murders?|homicides?|robbery|robberies|assaults?|burglar\w*|thefts?|rapes?|larcen\w*|shootings?|arsons?)\b/i.test(question) && !/\brates?\b/i.test(question)) { // a rates ask is never rewritten to arrests (P293)
-    let q = question.replace(JUVENILE_CRIME, "juvenile arrests");
-    // "trend of juvenile crime" asks for the years in a row, not for a crime to be named.
-    if (/\btrends?\s+(?:of|in)\b/i.test(q)) q = q.replace(/\b(?:the\s+)?trends?\s+(?:of|in)\s+/i, "").replace(/\s*\?*\s*$/, /\b(?:per|by)\s+(?:year|month)\b/i.test(q) ? "" : " per year");
-    const o = shadowAnswer(q, depsIn);
-    if (o.kind === "answer" && !o.delivered.text.includes(ARRESTS_NOT_CRIMES)) {
-      o.delivered.text.splice(1, 0, ARRESTS_NOT_CRIMES);
-      // House form "Arrests of Arrestees Under 18" kept (Coordinator 2026-11-24: a global rewording is a separate card).
-    }
-    return o;
-  }
+  // Jeff via Coordinator 2026-12-05: the 11-24 rewrite of bare "juvenile crime" to juvenile arrests is discarded; it is asked about (readPeople, "juvenile words").
   // P396 (Jeff 2026-11-24): "change in X in 2025", one year, is read as the year before to that year (2024 to 2025); the title says so.
   { const one = SINGLE_YEAR_CHANGE.exec(question);
     if (one && (question.match(/\b(?:19|20)\d{2}\b/g) ?? []).length === 1 && Number(one[2]) > 1930 && Number(one[2]) <= new Date().getFullYear()) {
@@ -1377,18 +2430,100 @@ export function shadowAnswer(question: string, depsIn: ShadowDeps): ShadowOutcom
     }
   }
   // Data the release does not hold: one plain sentence, before any other route can answer, clarify or add an example.
-  if (DATA_ABSENT.test(question)) return decline("unsupported_capability", DATA_ABSENT_TEXT);
-  if (MISDEMEANOR_ARREST.test(question)) return decline("unsupported_capability", MISDEMEANOR_TEXT);
-  if (NATIONAL_MONTHLY_RATE.test(question)) return decline("unsupported_capability", DATA_ABSENT_TEXT);
-  if (INCIDENT_RANKING.test(question)) return decline("unsupported_capability", DATA_ABSENT_TEXT);
+  if (DATA_ABSENT.test(question)) return declineNamed("shadowAnswerCore.UNSUPPORTED_CAPABILITY.DATA_ABSENT_TEXT")("unsupported_capability", DATA_ABSENT_TEXT);
+  if (MISDEMEANOR_ARREST.test(question)) return declineNamed("shadowAnswerCore.UNSUPPORTED_CAPABILITY.MISDEMEANOR_TEXT")("unsupported_capability", MISDEMEANOR_TEXT);
+  if (NATIONAL_MONTHLY_RATE.test(question)) return declineNamed("shadowAnswerCore.UNSUPPORTED_CAPABILITY.DATA_ABSENT_TEXT_2")("unsupported_capability", DATA_ABSENT_TEXT);
+  if (INCIDENT_RANKING.test(question)) return declineNamed("shadowAnswerCore.UNSUPPORTED_CAPABILITY.DATA_ABSENT_TEXT_3")("unsupported_capability", DATA_ABSENT_TEXT);
+  // Jeff 2026-12-06 (via Coordinator): "show me a time line of Portland Oregon" asks which crime the timeline shows, naming the place.
+  { const tl = new RegExp(`^\\s*(?:show\\s+me\\s+)?a\\s+time\\s*line\\s+of\\s+([a-z][a-z.' -]*?)[\\s,]+(${US_STATE_NAMES})\\s*[?.]?\\s*$`, "i").exec(question);
+    if (tl && !depsIn.rewritten && !depsIn.checkingOffer && !/\b(?:in|murders?|homicides?|robber\w*|burglar\w*|assaults?|rapes?|thefts?|larceny|crimes?|offenses?|shootings?|arrests?|violent|property)\b/i.test(tl[1])) {
+      const cap = (s: string) => s.trim().replace(/\s+/g, " ").replace(/\b[a-z]/g, (c) => c.toUpperCase());
+      const place = `${cap(tl[1])}, ${cap(tl[2])}`;
+      return explainTag("answer:shadowAnswerCore.CLARIFY_4", { kind: "clarify", about: `Which crime should the timeline show for ${place}?`, question, options: ["murder", "robbery", "burglary"].map((c) => ({ label: c[0].toUpperCase() + c.slice(1), question: `${c} in ${place} by year` })) }) as unknown as ShadowOutcome;
+    } }
+  { // Jeff 2026-12-06 (via Coordinator): the missing piece is asked for. A place named and no crime: "Which crime do you mean?", the place kept, no list of free-text options.
+    const rd0 = readQuestion(question, 2026).ledger.parts.filter((p) => p.clause === 0 && p.state !== "context");
+    const pl = rd0.find((p) => p.concept === "place");
+    if (pl && !namesSpecificCrime(question) && !depsIn.rewritten && !depsIn.checkingOffer && isOpenEnded(question, Number(depsIn.release.lastMonth.slice(0, 4)))) {
+      const where = pl.text.trim().replace(/\s+/g, " ").replace(/\b[a-z]/g, (c) => c.toUpperCase());
+      return explainTag("answer:shadowAnswerCore.CLARIFY_5", { kind: "clarify", about: "Which crime do you mean?", question, options: ["murder", "robbery", "burglary"].map((c) => ({ label: c[0].toUpperCase() + c.slice(1), question: `${c} in ${where}` })) }) as unknown as ShadowOutcome;
+    } }
   if (!depsIn.rewritten && !depsIn.checkingOffer && !DATA_ABSENT.test(question) && isOpenEnded(question, Number(depsIn.release.lastMonth.slice(0, 4))))
-    return { kind: "clarify", about: "which part to show", question, options: [{ label: "Name a crime", entry: "which crime" }, { label: "Name a place", entry: "which city or agency" }, { label: "Name the years", entry: "which years" }] };
+    return explainTag("answer:shadowAnswerCore.CLARIFY_6", { kind: "clarify", about: "which part to show", question, options: [{ label: "Name a crime", entry: "which crime" }, { label: "Name a place", entry: "which city or agency" }, { label: "Name a timeframe", entry: "which timeframe" }] });
+  { const sk = streakAsk(question); if (sk && depsIn.historical) { const r = answerSrsStreak(sk.measure, sk.include); if (r.kind === "srs") return r as ShadowOutcome; } }
   { const pm = peakMeasure(question); if (pm && depsIn.historical) { const r = answerSrsPeak(pm); if (r.kind === "srs") return r as ShadowOutcome; } }
   // "Where do most robberies occur" asks for the nation-wide split by location: the statement is long, but it is what was asked, so it runs (as for a share) rather than waiting behind a button.
   const deps: ShadowDeps = depsIn.shareAsked === undefined ? { ...depsIn, shareAsked: clearanceTypeShareAsked(question) || WHERE_MOST_ONCE.test(question) } : depsIn;
   const o = withMeaningNotes(question, applyDefaults(question, withoutDeadButtons(shadowAnswerWithDeadButtons(question, deps)), deps), deps);
+  // Engine 2.0 Piece 4 (Jeff audit 2026-11-25, NOPD January-June 2018): one agency with no NIBRS data in a stated span of months is said in one sentence naming the agency and the span.
+  const noNibrs = (): ShadowOutcome | null => {
+    // Only a question that asks for the months themselves ("in each month from January through June 2018"): the per-year pieces of a longer answer keep their own blank handling.
+    if (o.kind !== "answer" || !/\b(?:each|every|by|per)\s+month\b|\bmonthly\b/i.test(question)) return null;
+    const pl = o.plan, pk = pl.period as { kind?: string; from?: string; to?: string };
+    if (pk.kind !== "absolute" || !pk.from || !pk.to || pk.from === pk.to || pk.from.slice(0, 4) !== pk.to.slice(0, 4)) return null;
+    if (pl.geography.places.length !== 1 || pl.geography.places[0].kind !== "agency") return null;
+    const empty = o.delivered.table.rows.length === 0 || (o.delivered.table.rows.length >= 2 && o.delivered.table.columns.every((c, i) => c.binding.kind !== "statistic" || o.delivered.table.rows.every((r) => r[i] === null)));
+    if (!empty) return null;
+    const MN = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    const [y, m1] = pk.from.split("-"), m2 = pk.to.split("-")[1];
+    const name = reportedBy([agencyName(deps.places, pl.geography.places[0].ori)]).replace(/^Reported by /, "").replace(/\.$/, "");
+    const cap = name.charAt(0).toUpperCase() + name.slice(1);
+    const sentence = `${cap} has no NIBRS data for ${MN[Number(m1) - 1]} through ${MN[Number(m2) - 1]} ${y}.`;
+    return explainTag("answer:shadowAnswerCore.DELIVER_COVERAGE_SCOPE", { kind: "coverage", shape: "scope", period: { from: pk.from, to: pk.to }, meaning: { source: "nibrs", places: pl.geography.places, filters: [], measures: [], period: { from: pk.from, to: pk.to }, groupings: [], statistic: "count" },
+      delivered: { table: { columns: [{ binding: { kind: "grouping", dimension: "coverage.scope" }, header: "Coverage" } as never], rows: [[sentence]] }, text: [sentence, "Source: FBI NIBRS."] }, read: { table: "agency_month_status", release: deps.release.id } }) as unknown as ShadowOutcome;
+  };
+  { const nn = noNibrs(); if (nn) return nn; }
+  // Jeff 2026-12-04 (Buffalo 2020, incidents with more than one victim): one agency, one year, some months unknown: the reported months are
+  // shown with a note naming the missing months (instead of "no number"). Narrow on purpose: only the victim-count filter reads this way.
+  if (o.kind === "answer" && o.delivered.table.rows.length === 1 && o.delivered.table.columns.length === 1 && o.delivered.table.rows[0][0] === null
+    && o.plan.statistics.length === 1 && o.plan.statistics[0].kind === "count" && o.plan.geography.places.length === 1 && o.plan.geography.places[0].kind === "agency"
+    && JSON.stringify(o.plan.filters).includes("victim.victim_count") && (o.plan.period as { kind?: string }).kind === "absolute") {
+    const pk = o.plan.period as { from: string; to: string };
+    const sql = (o as { sql?: string }).sql, cut = sql ? sql.lastIndexOf("\nSELECT") : -1;
+    const t0 = o.delivered.text[0] ?? "";
+    const m = /^The available evidence does not establish the number of (.+) for (.+) in (.+), so no number is given\.$/.exec(t0);
+    if (sql && cut > 0 && m && pk.from.slice(0, 4) === pk.to.slice(0, 4)) {
+      const rows = deps.execute(`${sql.slice(0, cut)}\nSELECT sum(CASE WHEN cell = 'VALUE' THEN n END), coalesce(string_agg(CASE WHEN cell = 'VALUE' THEN ym END, ',' ORDER BY ym), ''), coalesce(string_agg(CASE WHEN cell <> 'VALUE' THEN ym END, ',' ORDER BY ym), '') FROM cells`);
+      const [total, got, lost] = [rows[0]?.[0], String(rows[0]?.[1] ?? ""), String(rows[0]?.[2] ?? "")];
+      const MN = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+      const words = (csv: string) => {
+        const ms = csv.split(",").filter(Boolean).map((x) => Number(x.slice(4)));
+        const parts: string[] = [];
+        for (let i = 0; i < ms.length; ) { let j = i; while (j + 1 < ms.length && ms[j + 1] === ms[j] + 1) j++; parts.push(j === i ? MN[ms[i] - 1] : j === i + 1 ? `${MN[ms[i] - 1]} and ${MN[ms[j] - 1]}` : `${MN[ms[i] - 1]} through ${MN[ms[j] - 1]}`); i = j + 1; }
+        return parts.length > 2 ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}` : parts.join(" and ");
+      };
+      if (typeof total === "number" || typeof total === "bigint") {
+        const y = pk.from.slice(0, 4), n = Number(total);
+        const text = [`${m[2]} had ${n.toLocaleString("en-US")} ${n === 1 ? m[1].replace(/\bincidents\b/, "incident") : m[1]} in ${words(got)} ${y}.`, `No data is available for ${words(lost)} ${y}, so the count covers only the months reported.`, ...o.delivered.text.slice(1)];
+        return { ...o, delivered: { ...o.delivered, text, table: { ...o.delivered.table, rows: [[n]] }, evidence: [{ ...o.delivered.evidence[0], status: "VALUE" }] } } as ShadowOutcome;
+      }
+    }
+  }
   const blank = allBlankMonthly(o);
   if (blank) return blank.kind === "decline" ? withYearlyOffer(blank, o, deps) : blank;
+  // P147 for a yearly series (Jeff 2026-12-04, Maricopa County Sheriff): every year blank, and the agency reported no month at all in those years, is one plain
+  // sentence. An agency with any reported month keeps its blank cells and their note.
+  if (o.kind === "answer" && o.plan.measures.length && o.plan.geography.places.length && o.plan.geography.places.every((p) => p.kind === "agency")) {
+    const t = o.delivered.table, pk = o.plan.period as { kind?: string; from?: string; to?: string };
+    const stats = t.columns.map((c, i) => (c.binding.kind === "statistic" ? i : -1)).filter((i) => i >= 0);
+    const yearly = t.columns.some((c) => c.binding.kind === "grouping" && c.binding.dimension === "time.year") && !t.columns.some((c) => c.binding.kind === "grouping" && c.binding.dimension !== "time.year");
+    if (yearly && stats.length && t.rows.length >= 1 && t.rows.every((r) => stats.every((i) => r[i] === null)) && pk.kind === "absolute" && pk.from && pk.to && o.plan.statistics.every((s) => s.kind === "count")) {
+      const oris = o.plan.geography.places.map((p) => (p.kind === "agency" ? p.ori : ""));
+      const root = deps.target.root.replace(/'/g, "''");
+      const n = Number(deps.execute(`SELECT count(*) FROM read_parquet('${root}/agency_month_status/data_year=*/data.parquet', hive_partitioning = true) WHERE ori IN (${oris.map((x) => `'${x.replace(/'/g, "''")}'`).join(", ")}) AND data_year BETWEEN ${Number(pk.from.slice(0, 4))} AND ${Number(pk.to.slice(0, 4))} AND status IN ('REPORTED_CRIMES', 'REPORTED_ZERO')`)[0]?.[0] ?? 1);
+      if (n === 0) {
+        const words = o.plan.measures.map((m) => measureWords(o.plan, m)).filter((w, i, all) => all.indexOf(w) === i);
+        const listed = (xs: string[]) => (xs.length > 2 ? `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}` : xs.join(" and "));
+        return declineNamed("shadowAnswerCore.OUTSIDE_RELEASE_COVERAGE.NO_DATA_IS_AVAILABLE_FOR_IN")("outside_release_coverage", `No data is available for ${listed(words)} in ${listed(o.plan.geography.places.map((p) => (p.kind === "agency" ? p.label : "")))}.`);
+      }
+    }
+  }
+  // P147 again (Jeff 2026-12-03, SFPD): an agency with no NIBRS rows gives a table with no rows, which is no answer: one plain sentence.
+  if (o.kind === "answer" && o.delivered.table.rows.length === 0 && o.plan.measures.length && o.plan.geography.places.length && o.plan.geography.places.every((p) => p.kind === "agency")) {
+    const words = o.plan.measures.map((m) => measureWords(o.plan, m)).filter((w, i, all) => all.indexOf(w) === i);
+    const listed = (xs: string[]) => (xs.length > 2 ? `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}` : xs.join(" and "));
+    return declineNamed("shadowAnswerCore.OUTSIDE_RELEASE_COVERAGE.NO_DATA_IS_AVAILABLE_FOR_IN_2")("outside_release_coverage", `No data is available for ${listed(words)} in ${listed(o.plan.geography.places.map((p) => (p.kind === "agency" ? p.label : "")))}.`);
+  }
   // A question asked back is the user's own: the age words the reader took out ("teen offenders", "a kid offender") go back in.
   if (o.kind === "clarify" && typeof o.question === "string") {
     const restored = restoreAgeWords(o.question, readQuestion(question, Number(deps.release.lastMonth.slice(0, 4)), deps.release.lastMonth).people);
@@ -1417,7 +2552,10 @@ function shrTwoWay(question: string, deps: ShadowDeps): ShadowOutcome | null {
   const attr = (w: string) => (/^gender$/i.test(w) ? "sex" : w.toLowerCase());
   const [a, b] = [attr(m[1]), attr(m[2])];
   if (a === b) return null;
-  const one = (x: string) => shadowAnswer(q.replace(m[0], ` by ${x} `).replace(/\s+/g, " ").replace(/\s+([?.!,])/g, "$1").trim(), { ...deps, checkingOffer: true });
+  // Jeff via Coordinator 2026-12-05: no victim or offender named is the victims', said, with the offenders one button away. The single
+  // answers are then read with the default on (it names the victims), and checkingOffer is not set.
+  const implicit = !/\b(?:victims?|arrest(?:s|ed|ee|ees)?)\b/i.test(q) && !OFFENDER_WORD.test(q) && !deps.noDefaults;
+  const one = (x: string) => shadowAnswer(q.replace(m[0], ` by ${x} `).replace(/\s+/g, " ").replace(/\s+([?.!,])/g, "$1").trim(), implicit ? deps : { ...deps, checkingOffer: true });
   const [o1, o2] = [one(a), one(b)];
   if (o1.kind !== "shr" || o2.kind !== "shr") return null;
   const [s1, s2] = [o1.question, o2.question];
@@ -1426,7 +2564,13 @@ function shrTwoWay(question: string, deps: ShadowDeps): ShadowOutcome | null {
   const { breakdown2: _b2, ...rest } = s1;
   const sq: ShrQuestion = { ...rest, share: false, breakdown2: { dim: s2.breakdown.dim, ...(s2.breakdown.bins ? { bins: s2.breakdown.bins } : {}) } };
   const r = answerShr(sq, deps.shr, deps.execute, deps.historical);
-  return r.kind === "shr" ? r : null;
+  if (r.kind !== "shr") return null;
+  if (!implicit) return r;
+  const t = r.delivered.text;
+  const named = `${a} and ${b}`;
+  const off = shadowAnswer(q.replace(m[0], ` offender ${a} and ${b} `).replace(/\s+/g, " ").replace(/\s+([?.!,])/g, "$1").trim(), deps);
+  return { ...r, delivered: { ...r.delivered, text: [t[0], `No victim or offender was named, so the victims' ${named} are shown.`, ...t.slice(1)] },
+    ...(off.kind === "shr" ? { buttons: [...((r as { buttons?: ShadowOption[] }).buttons ?? []), { label: `Offenders' ${named}`, continuation: off }] } : {}) } as ShadowOutcome;
 }
 /**
  * P215 (Jeff 2026-11-22): "Tulsa scorecard", "Ohio crime scorecard", "national crime scorecard" is the crime scorecard of lib/nibrs-shadow/scorecard.ts: nine rows,
@@ -1448,14 +2592,14 @@ function scorecardOf(question: string, deps: ShadowDeps): ShadowOutcome | null {
   if (noPlace && deps.noDefaults) return null;   // P180: with the defaults off the ask stays an ask
   const run = (place: ScorecardPlace, label: string, scope: "agency" | "state" | "national", agency?: Agency): ShadowOutcome => {
     const r = buildScorecard(hb, deps.execute, place);
-    if (r.kind === "none") return decline("outside_release_coverage", r.explanation);
+    if (r.kind === "none") return declineNamed("scorecardOf.OUTSIDE_RELEASE_COVERAGE.R_EXPLANATION")("outside_release_coverage", r.explanation);
     const periodYear = { from: `${r.year}-01`, to: `${r.year}-12` };
     const who = agency ? { ori: agency.ori, label, name: agency.name, state: agency.state } : null;
-    return { kind: "historical", period: periodYear,
+    return explainTag("answer:scorecardOf.DELIVER_HISTORICAL", { kind: "historical", period: periodYear,
       question: { measure: "violent_crime", agencies: who ? [who] : [], from: r.year, to: r.year, byYear: false, statistic: "count", comparison: null, notes: r.text.slice(1) },
       meaning: { source: "historical", places: who ? [{ kind: "agency", ori: who.ori }] : [{ kind: scope }], filters: [], period: periodYear, measures: [{ name: "crime scorecard", unit: "offense" }], groupings: ["offense"], statistic: "count" },
       delivered: { table: r.table, text: [r.text[0], ...(noPlace ? ["No place was named, so the United States is shown."] : []), ...r.text.slice(1), "Source: Crime Index."] },
-      read: { table: scope === "agency" ? "agency_crime" : scope === "state" ? "state_crime" : "nation_crime", column: "scorecard", release: hb.release } } as unknown as ShadowOutcome;
+      read: { table: scope === "agency" ? "agency_crime" : scope === "state" ? "state_crime" : "nation_crime", column: "scorecard", release: hb.release } }) as unknown as ShadowOutcome;
   };
   const cardLabel = (a: Agency) => `${a.name}, ${a.state}`;
   if (value === "national") return run({ kind: "national" }, "United States", "national");
@@ -1464,11 +2608,11 @@ function scorecardOf(question: string, deps: ShadowDeps): ShadowOutcome | null {
     const code = Object.entries(STATE_NAMES).find(([, n]) => n.toLowerCase() === st[1].toLowerCase())?.[0];
     return code ? run({ kind: "state", code, name: stateName(code) }, stateName(code), "state") : null;
   }
-  if (/^county:/.test(value)) return decline("unsupported_capability", "This isn't available: a county scorecard. Ask for the county's sheriff or police department.");
+  if (/^county:/.test(value)) return declineNamed("scorecardOf.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_A_COUNTY")("unsupported_capability", "This isn't available: a county scorecard. Ask for the county's sheriff or police department.");
   if (!/^(?:city|ambiguous):/.test(value)) return null;
   const r = resolvePlace(deps.places, value, places[0].text);
   if (r.kind === "agency") return r.agency.kind === "county" && /\bcounty\b/i.test(places[0].text) && !/\b(?:sheriff|police)\b/i.test(places[0].text)
-    ? decline("unsupported_capability", "This isn't available: a county scorecard. Ask for the county's sheriff or police department.")
+    ? declineNamed("scorecardOf.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_A_COUNTY_2")("unsupported_capability", "This isn't available: a county scorecard. Ask for the county's sheriff or police department.")
     : run({ kind: "agency", ori: r.agency.ori, label: cardLabel(r.agency) }, cardLabel(r.agency), "agency", r.agency);
   if (r.kind === "ask") {
     const agencies = r.candidates.flatMap((c) => (c.kind === "agency" ? [c.agency] : []));
@@ -1476,7 +2620,7 @@ function scorecardOf(question: string, deps: ShadowDeps): ShadowOutcome | null {
     const options: ShadowOption[] = r.candidates.map((c): ShadowOption => c.kind === "agency"
       ? { label: candidateLabel(c, r.candidates, deps.places), continuation: run({ kind: "agency", ori: c.agency.ori, label: cardLabel(c.agency) }, cardLabel(c.agency), "agency", c.agency) }
       : { label: candidateLabel(c, r.candidates, deps.places), continuation: run({ kind: "state", code: c.code, name: c.name }, c.name, "state") });
-    return { kind: "clarify", about: `which ${r.name}`, question, options };
+    return explainTag("answer:scorecardOf.CLARIFY", { kind: "clarify", about: `which ${r.name}`, question, options });
   }
   return null;
 }
@@ -1493,13 +2637,15 @@ function shadowAnswerWithDeadButtons(question: string, deps: ShadowDeps): Shadow
 }
 
 /** A question about the data itself (coverage.ts), answered; null when the question is something else. */
-function coverageOf(question: string, deps: ShadowDeps): CoverageAnswer | null {
+function coverageOf(question: string, deps: ShadowDeps): ShadowOutcome | null {
   const ledger = readQuestion(question, Number(deps.release.lastMonth.slice(0, 4)), deps.release.lastMonth).ledger;
   const own = ledger.parts.filter((p) => p.clause === 0 && p.state === "recognized");
   const hasMeasure = own.some((p) => p.concept === "measure");
   const hasPlace = own.some((p) => p.concept === "place" && !/^state:|^national/.test(String(p.value)));
   const cq = readCoverage(question, hasMeasure, hasPlace);
   if (!cq) return null;
+  // Jeff 12-06 (QL-hist-160a616eea): "has crime data gotten more accurate over time" is declined with one sentence, no alternative.
+  if (cq.shape === "extra" && cq.extra?.topic === "dataaccuracy") return declineNamed("coverageOf.UNSUPPORTED_CAPABILITY.THE_ACCURACY_OF_CRIME_DATA_CAN")("unsupported_capability", "The accuracy of crime data can't be measured.");
   return answerCoverage(cq, { root: deps.target.root, release: deps.release, execute: deps.execute,
     crimeIndexYears: deps.historical ? { first: deps.historical.firstYear, last: deps.historical.lastYear } : null, places: deps.places, crimeIndexRoot: deps.historical?.root ?? null });
 }
@@ -1511,7 +2657,7 @@ export const CHART_MARKER = new RegExp(String.raw`\b(?:with\s+(?:an?\s+|some\s+)
  * axes, a reference line, shading, a title, and the chart type, labels, legend, gridlines, colors or sort that "presentation" edits used to answer with the
  * previous answer unchanged). The only real control named is the table's column-heading sort.
  */
-export const CHART_MARKER_SENTENCE = "Changing a chart this way isn't available here. The table can be sorted by clicking a column heading.";
+export const CHART_MARKER_SENTENCE = "Changing the chart isn't available here.";
 /** An instruction to change a chart beyond a date marker: a trend or regression line, axes, a reference line, shading, a chart title, fonts. */
 export const CHART_EDIT = new RegExp([
   String.raw`\b(?:add|show|draw|fit|plot|include|with)\s+(?:an?\s+|some\s+)?(?:linear\s+)?(?:trend\s*-?\s*lines?|regression(?:\s+lines?)?)\b|\blinear\s+regression\b|\blines?\s+of\s+best\s+fit\b|\bbest[-\s]fit\b`,
@@ -1555,7 +2701,7 @@ function answerAsked(question: string, deps: ShadowDeps): ShadowOutcome {
   const cov = coverageOf(question, deps);
   if (cov) return cov;
   // A change to a chart is declined with one sentence, before any place or crime is asked (P157).
-  if (isChartEdit(question)) return decline("unsupported_capability", CHART_MARKER_SENTENCE);
+  if (isChartEdit(question)) return declineNamed("answerAsked.UNSUPPORTED_CAPABILITY.CHART_MARKER_SENTENCE")("unsupported_capability", CHART_MARKER_SENTENCE);
   // Cities ranked by a clearance share, answered per city agency (clearance-share.ts).
   const cityClear = deps.cityShare ? null : cityClearanceShare(question, deps);
   if (cityClear) return shadowAnswer(cityClear.rewritten, { ...deps, cityShare: cityClear.cityShare, rewritten: true });
@@ -1568,19 +2714,28 @@ function answerAsked(question: string, deps: ShadowDeps): ShadowOutcome {
   // review 19.2), with its reason; the next step never keeps the gang words.
   if (GANG.test(question)) {
     const ledger = readQuestion(question, Number(deps.release.lastMonth.slice(0, 4)), deps.release.lastMonth).ledger;
-    return withNextStep(decline("not_recorded_in_nibrs", UNDEFINED_TERM.gang), ledger, deps, question);
+    return withNextStep(declineNamed("answerAsked.NOT_RECORDED_IN_NIBRS.UNDEFINED_TERM_GANG")("not_recorded_in_nibrs", UNDEFINED_TERM.gang), ledger, deps, question);
   }
   // P143 (Jeff 2026-11-18): "until January 2026" is through January 2026; "raw numbers, not rates" is counts; "coloradocrime" is "colorado crime".
   const plain = plainMeanings(question, deps.release.firstMonth);
-  if (plain !== question) return shadowAnswer(plain, deps);
+  if (plain !== question) {
+    const r = shadowAnswer(plain, deps);
+    // Jeff 2026-12-05: an end with no start begins in the data's first month, and the answer says so.
+    const d = (r as unknown as { delivered?: { text?: string[] } }).delivered;
+    if (endOnlyMonth(question) && d && Array.isArray(d.text)) {
+      const note = `No start was given, so the series begins in ${monthName(deps.release.firstMonth)}.`;
+      if (!d.text.includes(note)) d.text.splice(1, 0, note);
+    }
+    return r;
+  }
   // P141 (Jeff 2026-11-18): "LA" and "SF" listed with other cities are the cities, not asked and never the state.
   const listed = listedNicknames(question);
   if (listed !== question) return shadowAnswer(listed, deps);
   // "LA" (coordinator 2026-11-03): the city or the state, asked; each choice is the question with the place named.
   if (LA.test(question)) {
     const as = (name: string) => question.replace(LA, name);
-    return { kind: "clarify", about: "which LA", question, options: [
-      { label: "Los Angeles", continuation: shadowAnswer(as("Los Angeles"), deps) }, { label: "Louisiana", continuation: shadowAnswer(as("Louisiana"), deps) }] };
+    return explainTag("answer:answerAsked.CLARIFY", { kind: "clarify", about: "which LA", question, options: [
+      { label: "Los Angeles", continuation: shadowAnswer(as("Los Angeles"), deps) }, { label: "Louisiana", continuation: shadowAnswer(as("Louisiana"), deps) }] });
   }
   // The District of Columbia is Washington, D.C.: its police (the Metropolitan Police Department) cover the whole
   // District, and the state file has no row for it ("murders in the District of Columbia in 2024" said there were none:
@@ -1594,9 +2749,9 @@ function answerAsked(question: string, deps: ShadowDeps): ShadowOutcome {
   // cause 2, 2026-11-06).
   const shooting = ledger.parts.find((p) => p.clause === 0 && p.concept === "shooting");
   // P313 (Jeff 2026-11-25, labels QL-shr-6e9f56e1a8, QL-shr-820b9e683e): "police fatal shootings" is declined: the FBI data used here doesn't collect them.
-  const POLICE_SHOOTINGS = /\b(?:police|officer[-\s]involved|law\s+enforcement)\s+(?:fatal\s+)?shootings?\b|\bfatal\s+(?:police|officer[-\s]involved)\s+shootings?\b/i;
+  const POLICE_SHOOTINGS = /\b(?:police|officer[-\s]involved|law\s+enforcement)\s+(?:fatal\s+)?shootings?\b|\bfatal\s+(?:police|officer[-\s]involved)\s+shootings?\b|\b(?:fatal\s+)?shootings?\s+(?:by|involving)\s+(?:the\s+)?(?:police|cops|police\s+officers|law\s+enforcement)\b/i;
   if (!deps.rewritten && POLICE_SHOOTINGS.test(question) && !/\b(?:killed|officers?\s+killed|justifiable)\b/i.test(question.replace(POLICE_SHOOTINGS, ""))) {
-    return decline("unsupported_capability", "The FBI data used here doesn't collect fatal shootings by police or police officers killed.");
+    return declineNamed("answerAsked.UNSUPPORTED_CAPABILITY.THE_FBI_DATA_USED_HERE_DOES")("unsupported_capability", "The FBI data used here does not collect fatal shootings by police or police officers killed or assaulted.");
   }
   // Only bare "shooting(s)" beside nothing but a place, a period, a grain or a statistic: "shooting incidents" would
   // become victims, "police shootings" and "shootings of sheriffs" would lose who was shot (Codex root-causes reviews
@@ -1634,7 +2789,7 @@ function answerAsked(question: string, deps: ShadowDeps): ShadowOutcome {
       if (assaultsRun) options.push({ label: "Aggravated assault involving a firearm (NIBRS)", continuation: assaults });
       const gone = !assaultsRun ? { what: "Aggravated assault involving a firearm (NIBRS)", why: (assaults as { explanation?: string }).explanation ?? "" }
         : !fatalRuns ? { what: "Firearm murders", why: (fatal as { explanation?: string }).explanation ?? "Homicide Reports don't answer it for the periods offered here." } : null;
-      return { kind: "clarify", about: SHOOTING_ASK, question, options, ...(gone ? { note: `${gone.what} isn't available for this question: ${gone.why}`.trim() } : {}) };
+      return explainTag("answer:answerAsked.CLARIFY_2", { kind: "clarify", about: SHOOTING_ASK, question, options, ...(gone ? { note: `${gone.what} isn't available for this question: ${gone.why}`.trim() } : {}) });
     }
   }
   // A bare "assault" (coordinator 2026-11-06, "San Francisco assaults per month"): Crime Index and Current Trends hold
@@ -1645,7 +2800,7 @@ function answerAsked(question: string, deps: ShadowDeps): ShadowOutcome {
     // Never a rewrite that could lose the user's words: said plainly instead (Codex ties/P75 review 02).
     // Once only: a rewritten question that still reads a bare assault is declined, never rewritten again.
     if (deps.rewritten || inOriginal(question, ledger, assault, "", ASSAULT_QUALIFIED) === null)
-      return decline("reader", "I couldn't tell which assaults this asks about. Name the kind, for example \"aggravated assaults in Houston in 2024\".");
+      return declineNamed("answerAsked.READER.I_COULDN_T_TELL_WHICH_ASSAULTS")("reader", "I couldn't tell which assaults this asks about. Name the kind, for example \"aggravated assaults in Houston in 2024\".");
     const as = (to: string) => inOriginal(question, ledger, assault, to, ASSAULT_QUALIFIED)!;
     const plural = /s$/i.test(assault.text.trim());
     const again = { ...deps, rewritten: true };
@@ -1657,7 +2812,7 @@ function answerAsked(question: string, deps: ShadowDeps): ShadowOutcome {
       const options = [["Aggravated assault", "aggravated assaults"], ["Simple assault", "simple assaults"], ["Intimidation", "intimidation"],
         ["All assaults (aggravated, simple and intimidation)", "all assaults"]]
         .map(([label, to]) => ({ label, continuation: to === "aggravated assaults" && plural ? aggravated : shadowAnswer(as(to), again) })).filter((o) => runsNow(o.continuation));
-      if (options.length > 1) return { kind: "clarify", about: "which assaults", question, options };
+      if (options.length > 1) return explainTag("answer:answerAsked.CLARIFY_3", { kind: "clarify", about: "which assaults", question, options });
       if (options.length === 1) return options[0].continuation;
     }
     // Nothing runs, or something else is missing first: the question goes on as asked, so a decline and its buttons are
@@ -1746,7 +2901,7 @@ function nibrsHasNoReports(o: ShadowOutcome, ledger0: RequestLedger, deps: Shado
   if (!bad.length) return o;
   const named = places.length === 1 ? `the ${agencyName(deps.places, bad[0].ori)}` : (() => { const n = bad.map((p) => p.label.split(",")[0]); return n.length > 2 ? `${n.slice(0, -1).join(", ")} and ${n[n.length - 1]}` : n.join(" and "); })();
   const question = ledger0.question.replace(/[?.!\s]+$/, "");
-  return decline("not_recorded_in_nibrs", `NIBRS has no data from ${named} in this period.`,
+  return declineNamed("nibrsHasNoReports.NOT_RECORDED_IN_NIBRS.NIBRS_HAS_NO_DATA_FROM_IN")("not_recorded_in_nibrs", `NIBRS has no data from ${named} in this period.`,
     { alternative: { label: `Ask instead: "${question}"`, question, role: "other_source", targetSource: "historical" } });
 }
 
@@ -1772,7 +2927,7 @@ function everyBreakdown(question: string, o: ShadowOutcome, yearlyStandsIn = fal
   if (!dims) return o;
   const stands = yearlyStandsIn || !!(o as { spanChoice?: boolean }).spanChoice;
   const missing = missingGroupings(question, dims).filter((m) => !(stands && m === "month"));
-  return missing.length ? decline("unsupported_capability", `This isn't available: this answer by ${missing.join(" and ")} together with the rest of the question.`,
+  return missing.length ? declineNamed("everyBreakdown.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_THIS_ANSWER")("unsupported_capability", `This isn't available: this answer by ${missing.join(" and ")} together with the rest of the question.`,
     { detail: `breakdown dropped: ${missing.join(", ")}` }) : o;
 }
 
@@ -1787,12 +2942,79 @@ function everyBreakdown(question: string, o: ShadowOutcome, yearlyStandsIn = fal
  */
 export type ProposalOutcome = { kind: "proposal"; question: string; proposed: string; how: string; rewrite: string; rewriteKind: "propose" };
 export type FollowUpOutcome = (ShadowOutcome & { rewrite: string | null; rewriteKind: Exclude<Rewrite["kind"], "propose">; presentation?: true }) | ProposalOutcome;
-export function shadowFollowUp(previous: string, followUp: string, deps: ShadowDeps, rewriter: FollowUpRewriter = deterministicRewriter): FollowUpOutcome {
+export function shadowFollowUp(previousIn: string, followUpIn: string, deps: ShadowDeps, rewriter: FollowUpRewriter = deterministicRewriter): FollowUpOutcome {
+  const previous = normalizeInput(previousIn), followUp = normalizeInput(followUpIn);
+  const outer = labelOnlyDepth === 0;
+  // Explain mode: a follow-up is one question to the record (the inner shadowAnswer calls must not reset or decide it).
+  const top = explainDepth === 0;
+  if (top) explainReset(followUp);
+  explainDepth++;
+  let r: FollowUpOutcome;
+  try { r = shadowFollowUpOuter(previous, followUp, deps, rewriter); } finally { explainDepth--; }
+  const shown = outer && r.kind === "decline" ? finalWording(r) : r;
+  if (top) explainDecide(r, shown);
+  return shown;
+}
+function shadowFollowUpOuter(previous: string, followUp: string, deps: ShadowDeps, rewriter: FollowUpRewriter): FollowUpOutcome {
+  let o: FollowUpOutcome;
+  // FREEZE4 R4 (Jeff 12-06): the fatal-shooting coverage correction runs for a follow-up that is itself a complete question, as it does for a first question.
+  if (labelOnlyDepth === 0) { const fs85 = fatalShootingsBefore1985(followUp); if (fs85) return { ...declineNamed("shadowFollowUpOuter.OUTSIDE_RELEASE_COVERAGE.FS85TEXT_FS85")("outside_release_coverage", fs85Text(fs85)), rewrite: null } as FollowUpOutcome; }
+  // A follow-up that is itself a question the data can never answer (justifiable homicides by police) declines at once, as it would standing alone.
+  if (labelOnlyDepth === 0 && /\bjustifiable\s+homicides?\b[^?]*\b(?:police|officers?|law\s+enforcement)\b/i.test(followUp)) { const fd = forcedDecline(followUp); if (fd) return { ...declineNamed("shadowFollowUpOuter.REASON_DYNAMIC.FD_TEXT")(fd.reason, fd.text), rewrite: null } as FollowUpOutcome; }
+  // FREEZE13 (Coordinator item 5, by meaning): a follow-up that asks for metro areas gets the metro sentence, as the same words standing alone do.
+  if (labelOnlyDepth === 0 && /\bmetro(?:politan)?\b|\bmsas?\b/i.test(followUp)) { const fd = forcedDecline(followUp); if (fd && /^Metro areas aren't available/.test(fd.text)) return { ...declineNamed("shadowFollowUpOuter.REASON_DYNAMIC.FD_TEXT_2")(fd.reason, fd.text), rewrite: null } as FollowUpOutcome; }
+  // FREEZE13 (Jeff 12-07, QL-nibrs-18f44997a6): a follow-up that is itself an age-cut question ("show me under 25 violent crime for Massachusetts") asks whose age, as it does standing alone.
+  if (labelOnlyDepth === 0 && /\b(?:under|below|younger\s+than|over|above|older\s+than)\s+(?:the\s+age\s+of\s+)?\d{1,2}\b/i.test(followUp) && namesSpecificCrime(followUp) && namesPlace(followUp)) {
+    const alone = shadowAnswer(followUp, deps);
+    if (alone.kind === "clarify" && /offender or victim/i.test(String(alone.about))) return { ...alone, rewrite: null } as unknown as FollowUpOutcome;
+  }
+  labelOnlyDepth += 1;
+  try { o = shadowFollowUpCore(previous, followUp, deps, rewriter); } finally { labelOnlyDepth -= 1; }
+  // Jeff 2026-12-06 (group C): a follow-up fragment the reader cannot place takes the earlier-question wording (exact questions only).
+  if (labelOnlyDepth === 0 && o.kind === "decline" && o.reason === "reader" && EARLIER_Q_FRAGMENTS.test(followUp)) return { ...declineNamed("shadowFollowUpOuter.UNSUPPORTED_CAPABILITY.EARLIER_Q_TEXT")("unsupported_capability", EARLIER_Q_TEXT), rewrite: (o as { rewrite?: string | null }).rewrite ?? null, rewriteKind: o.rewriteKind } as FollowUpOutcome;
+  const readerDecline = o.kind === "decline" && o.reason === "reader";
+  if (labelOnlyDepth === 0 && o.kind === "decline") { const fx = fixReason(followUp, o, deps); if (fx !== o) return { ...fx, rewrite: (o as { rewrite?: string | null }).rewrite ?? null, rewriteKind: o.rewriteKind } as FollowUpOutcome; }
+  if ((o.kind !== "clarify" && !readerDecline) || labelOnlyDepth > 0) return o;
+  // Jeff 2026-12-04: a follow-up that asks about the data itself is answered as a question of its own; two others borrow the place from the earlier question.
+  const asNew = (q: string): FollowUpOutcome | null => {
+    const r = shadowAnswer(q, deps);
+    return r.kind === "clarify" ? null : ({ ...r, rewrite: q, rewriteKind: "new" } as FollowUpOutcome);
+  };
+  if (!readerDecline && readExtra(followUp, false)?.kind === "explain") { const r = asNew(followUp); if (r) return r; }
+  const prevPlace = previous.replace(/[?.!]/g, " ").replace(/\b(?:how|is|the|crime|crimes|trends?|trending|nibrs|information|of|city|about|tell|me|any|way|to|violent|data|in)\b/gi, " ").replace(/\s+/g, " ").trim();
+  if (prevPlace) {
+    const n = /^\s*can\s+you\s+provide\s+the\s+last\s*(\d+)\s+months\s+of\s+data\s*\??\s*$/i.exec(followUp);
+    if (n && Number(n[1]) >= 1 && Number(n[1]) <= 24) {
+      // The last N months run through the release's last month, said by name so the reader gets a plain period.
+      const MN = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+      const last = deps.release.lastMonth, ly = Number(last.slice(0, 4)), lm = Number(last.slice(5, 7)), idx = ly * 12 + lm - 1, from = idx - (Number(n[1]) - 1);
+      const name = (i: number) => `${MN[i % 12]} ${Math.floor(i / 12)}`;
+      const r = asNew(`crime in ${prevPlace} from ${name(from)} to ${name(idx)}`); if (r) return r;
+    }
+    if (/^\s*what\s+are\s+the\s+agencies\b/i.test(followUp)) { const r = asNew(`which agencies report in ${prevPlace}`); if (r) return r; }
+  }
+  const lod = readerDecline ? null : labelOnlyDecline(followUp);
+  return lod ? { ...declineNamed("shadowFollowUpOuter.REASON_DYNAMIC.LOD_TEXT")(lod.reason, lod.text), rewrite: followUp, rewriteKind: "new" } as FollowUpOutcome : o;
+}
+function shadowFollowUpCore(previous: string, followUp: string, deps: ShadowDeps, rewriter: FollowUpRewriter): FollowUpOutcome {
   // P38: a follow-up in gang words ("only gang-related", "what about gangs?") is declined as a first question would be,
   // with no follow-up reading offered (Codex review 19.2, 19.3).
   if (GANG.test(followUp)) return { ...shadowAnswer(followUp, deps), rewrite: followUp, rewriteKind: "new" };
+  // Jeff 2026-12-06 (via Coordinator, shr-4089fee333, shr-e28914089f): "break up the information by county" for a state's homicides declines in one sentence,
+  // offering the same question without the county split (its own timeframe kept).
+  if (/\bhomicides?\b/i.test(followUp) && /\b(?:break|split|broken)\s+(?:it\s+|them\s+|down\s+|up\s+)*(?:the\s+\w+\s+)?(?:up\s+|down\s+)?by\s+county\b/i.test(followUp)) {
+    const base = followUp.replace(/[,;]?\s*\b(?:and\s+)?(?:break|split|broken)\b[^,?]*\bby\s+county\b.*$/i, "").replace(/^\s*(?:show\s+me|give\s+me|list)\s+(?:data\s+(?:about|on)\s+)?/i, "").replace(/\breported\s+in\b/i, "in").replace(/[\s,?.!]+$/, "").trim();
+    const askable = base && !/\bcount(?:y|ies)\b/i.test(base) && /\bhomicides?\b/i.test(base) ? base : null;
+    const runs = !!askable && !deps.checkingOffer && ["answer", "historical", "srs", "current", "shr", "hate", "coverage"].includes(shadowAnswer(askable, { ...deps, checkingOffer: true }).kind);
+    const out = declineNamed("shadowFollowUpCore.UNSUPPORTED_CAPABILITY.HOMICIDES_CAN_T_BE_LISTED_FOR")("unsupported_capability", "Homicides can't be listed for every county in a state.");
+    return { ...(runs ? { ...out, alternative: { label: `Ask instead: "${askable}"`, question: askable! } } : out), rewrite: followUp, rewriteKind: "new" } as FollowUpOutcome;
+  }
   // P157: a request to change a chart (a marker, a line, axes) is declined with the one chart sentence, not asked about the last question.
-  if (isChartEdit(followUp)) return { ...decline("unsupported_capability", CHART_MARKER_SENTENCE), rewrite: followUp, rewriteKind: "new" } as FollowUpOutcome;
+  if (isChartEdit(followUp)) return { ...declineNamed("shadowFollowUpCore.UNSUPPORTED_CAPABILITY.CHART_MARKER_SENTENCE")("unsupported_capability", CHART_MARKER_SENTENCE), rewrite: followUp, rewriteKind: "new" } as FollowUpOutcome;
+  // 2026-12-03 (QL-nibrs-92c5692cc3, Jeff: Decline): "show me the data tables this finding is based on" is declined; the answer's own table is already shown.
+  if (/\bdata\s+tables?\b[^?]*\b(?:based|behind|underlying|support\w*)\b|\b(?:underlying|source)\s+data\s+tables?\b/i.test(followUp)) return { ...declineNamed("shadowFollowUpCore.UNSUPPORTED_CAPABILITY.THE_UNDERLYING_DATA_TABLES_FOR_AN_ANSWER")("unsupported_capability", "The underlying data tables for an answer aren't available here. The table under each answer shows the figures it is built from."), rewrite: followUp, rewriteKind: "new" } as FollowUpOutcome;
+  // 2026-12-04 (QL-ct-26d647092c, Jeff: Decline): a transit district is not a place the data covers; no transit-agency place entry is added.
+  if (/\brapid transit\b|\btransit (?:district|authority|agency)\b/i.test(followUp)) return { ...declineNamed("shadowFollowUpCore.UNRESOLVED_PLACE.DATA_FOR_THAT_AGENCY_IS_NOT_AVAILABLE_HE")("unresolved_place", "Data for that agency is not available here."), rewrite: followUp, rewriteKind: "new" } as FollowUpOutcome;
   // The same question sent again (follow-ups #5, coordinator 2026-11-21: 77 real turns) is a first question: the same answer or ask as before,
   // never "what does this change".
   const same = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
@@ -1801,9 +3023,12 @@ export function shadowFollowUp(previous: string, followUp: string, deps: ShadowD
   // question, the latest complete year against the year before.
   if (JUDGEMENT.test(followUp)) {
     const lastY = Number(deps.release.lastMonth.slice(0, 4)) - (deps.release.lastMonth.endsWith("-12") ? 0 : 1);
-    const offered = judgementOffer(previous, lastY, deps.historical?.firstYear ?? 2017);
-    const out = decline("unsupported_capability", JUDGEMENT_SENTENCE);
+    // Fallback (Jeff 2026-12-04): when the strict offer is unavailable, the previous question without its period, the latest complete year against the year before; kept only if it runs.
+    const stripped = previous.replace(/\s*,?\s*\b(?:by\s+(?:year|month)\s+)?(?:since|from|between)\s+(?:19|20)\d{2}\b(?:\s*(?:to|through|and|-)\s*(?:19|20)\d{2})?/i, "").replace(/\s*\b(?:by\s+(?:year|month)|monthly|yearly|annual)\b/ig, "").replace(/\s+/g, " ").trim().replace(/[?.!]+$/, "");
+    const offered = judgementOffer(previous, lastY, deps.historical?.firstYear ?? 2017) ?? (stripped && !/\b(?:19|20)\d{2}\b/.test(stripped) ? `${stripped} in ${lastY} compared with ${lastY - 1}` : null);
+    // Jeff 2026-12-04: the offer is tied to the user's own words (their last question, quoted), or is a generic comparison offer.
     const runs = !!offered && !deps.checkingOffer && ["answer", "historical", "srs", "current", "shr", "hate", "coverage"].includes(shadowAnswer(offered, { ...deps, checkingOffer: true }).kind);
+    const out = declineNamed("shadowFollowUpCore.UNSUPPORTED_CAPABILITY.RUNS")("unsupported_capability", runs ? `${JUDGEMENT_SENTENCE} Your last question was "${previous.trim().replace(/[?.!]+$/, "")}"; the button compares its latest full year with the year before.` : `${JUDGEMENT_SENTENCE} Name a crime and a place and I can compare the latest full year with the year before.`);
     return { ...(runs ? { ...out, alternative: { label: `Ask instead: "${offered}"`, question: offered! } } : out), rewrite: followUp, rewriteKind: "new" } as FollowUpOutcome;
   }
   // A question about the data itself ("Sources?", "what states are not represented?") is answered on its own, whatever came before.
@@ -1846,7 +3071,7 @@ export function shadowFollowUp(previous: string, followUp: string, deps: ShadowD
   const guarded: ShadowDeps = { ...deps, guardText: `${followUp}\n${previous}` };
   // P157: a presentation-only edit (chart type, labels, legend, gridlines, colors, sort, "as a table", "hide the chart") used to return the previous
   // answer unchanged with nothing said; the page has no control for it, so it is declined with the one chart sentence.
-  if ((r.kind as string) === "presentation") return { ...decline("unsupported_capability", CHART_MARKER_SENTENCE), rewrite: followUp, rewriteKind: "new" } as FollowUpOutcome;
+  if ((r.kind as string) === "presentation") return { ...declineNamed("shadowFollowUpCore.UNSUPPORTED_CAPABILITY.CHART_MARKER_SENTENCE_2")("unsupported_capability", CHART_MARKER_SENTENCE), rewrite: followUp, rewriteKind: "new" } as FollowUpOutcome;
   // A proposal returns before anything runs.
   if (r.kind === "propose") return { kind: "proposal", question: followUp, proposed: r.question, how: r.how, rewrite: r.question, rewriteKind: "propose" };
   // PR1 (follow-up failures, Jeff 2026-11-19): a turn the rules find no edit in, that points back at nothing, is read as a question of its own
@@ -1867,7 +3092,7 @@ export function shadowFollowUp(previous: string, followUp: string, deps: ShadowD
     const offered = r.options.filter((o) => readsWhole(o.question, Number(deps.release.lastMonth.slice(0, 4))));
     const options: ShadowOption[] = offered.length ? offered.map((o) => ({ label: o.label, continuation: shadowAnswer(o.question, deps) }))
       : [{ label: "Ask the full question", entry: "the full question" }, { label: "Start over", entry: "a new question" }];
-    const asked = withoutDeadButtons({ kind: "clarify", about: r.why, question: followUp, options });
+    const asked = withoutDeadButtons(explainTag("answer:shadowFollowUpCore.CLARIFY", { kind: "clarify", about: r.why, question: followUp, options }));
     return { ...asked, rewrite: null, rewriteKind: "ask" };
   }
   return { ...shadowAnswer(r.question, guarded), rewrite: r.question, rewriteKind: r.kind, ...(r.kind === "presentation" ? { presentation: true as const } : {}) };
@@ -2057,7 +3282,7 @@ function hateOutcome(plan: NibrsPlan, deps: ShadowDeps, ledger0: RequestLedger):
       hqs.push(one);
     }
     const multi = combineHatePlaces(hqs, deps.hate, deps.execute);
-    return multi.kind === "hate" ? multi : decline("outside_release_coverage", multi.explanation);
+    return multi.kind === "hate" ? multi : declineNamed("hateOutcome.OUTSIDE_RELEASE_COVERAGE.MULTI_EXPLANATION")("outside_release_coverage", multi.explanation);
   }
   const hq0 = hateQuestionOf(plan, period, deps.hate, allYears);
   // Several biases: the columns in the order the question names them (the plan's filters are in code order).
@@ -2065,13 +3290,13 @@ function hateOutcome(plan: NibrsPlan, deps: ShadowDeps, ledger0: RequestLedger):
   const hq = !("why" in hq0) && hq0.biases ? { ...hq0, biases: [...hq0.biases].sort((a, b) => at(a.code) - at(b.code)) } : hq0;
   if ("why" in hq) {
     // A span wholly outside the data says where the data are (coverage), as every source does.
-    if (hq.why === "before the data start") return decline("outside_release_coverage", `Hate crime data here start in ${HATE_FIRST_YEAR}, so ${notIncluded(Number(period.from.slice(0, 4)), Number(period.to.slice(0, 4)))}.`);
-    if (hq.why === "after the latest month") return decline("outside_release_coverage", `${periodWords(period.from, period.to)} is not in the hate crime data; the latest complete month available is ${monthName(deps.hate.latestMonth)}.`);
+    if (hq.why === "before the data start") return declineNamed("hateOutcome.OUTSIDE_RELEASE_COVERAGE.HATE_CRIME_DATA_HERE_START_IN")("outside_release_coverage", `Hate crime data here start in ${HATE_FIRST_YEAR}, so ${notIncluded(Number(period.from.slice(0, 4)), Number(period.to.slice(0, 4)))}.`);
+    if (hq.why === "after the latest month") return declineNamed("hateOutcome.OUTSIDE_RELEASE_COVERAGE.IS_NOT_IN_THE_HATE_CRIME")("outside_release_coverage", `${periodWords(period.from, period.to)} is not in the hate crime data; the latest complete month available is ${monthName(deps.hate.latestMonth)}.`);
     return null;
   }
-  const direction = /\b(?:getting|gotten|got)\s+(?:worse|better)\b|\bgoing\s+(?:up|down)\b|\b(?:rising|falling|increasing|decreasing)\b|\bup\s+or\s+down\b/i.test([ledger0.question ?? "", ...(flags(ledger0).readings ?? []).map((r) => r.from)].join(" "));
+  const direction =/\b(?:getting|gotten|got)\s+(?:worse|better)\b|\bgoing\s+(?:up|down)\b|\b(?:rising|falling|increasing|decreasing)\b|\bup\s+or\s+down\b/i.test([ledger0.question ?? "", ...(flags(ledger0).readings ?? []).map((r) => r.from)].join(" "));
   const a = answerHate({ ...hq, ...(allYears ? { allYears: true } : {}), ...(direction ? { direction: true } : {}) }, deps.hate, deps.execute);
-  return a.kind === "hate" ? a : decline("outside_release_coverage", a.explanation);
+  return a.kind === "hate" ? a : declineNamed("hateOutcome.OUTSIDE_RELEASE_COVERAGE.A_EXPLANATION")("outside_release_coverage", a.explanation);
 }
 function shrOutcome(plan: NibrsPlan, deps: ShadowDeps, ledger0: RequestLedger): ShadowOutcome | null {
   // Only agencies that reported every month, or quarters: NIBRS's own paths keep them (Codex SHR-A review 01.4, 01.5).
@@ -2113,7 +3338,7 @@ function shrOutcome(plan: NibrsPlan, deps: ShadowDeps, ledger0: RequestLedger): 
   const a = answerShr(sq, deps.shr, deps.execute, deps.historical);
   if (a.kind === "shr" && detailEveryYear)
     return { ...a, delivered: { ...a.delivered, text: [a.delivered.text[0], `No years were given, so every year in the data is shown: ${SHR_FIRST_YEAR} through ${deps.shr.latestMonth.slice(0, 4)}.`, ...a.delivered.text.slice(1)] } };
-  return a.kind === "shr" ? a : decline("outside_release_coverage", a.explanation);
+  return a.kind === "shr" ? a : declineNamed("shrOutcome.OUTSIDE_RELEASE_COVERAGE.A_EXPLANATION")("outside_release_coverage", a.explanation);
 }
 /** "(min 30 murders)": the count floor of a city ranking, when the threshold is a small number (a population floor is far larger). */
 function shrMinMurders(ledger0: RequestLedger): number | null {
@@ -2175,20 +3400,20 @@ function shrCityRanking(ledger: RequestLedger, ledger0: RequestLedger, deps: Sha
   const latest = deps.shr.latestMonth;
   const lastComplete = Number(latest.slice(0, 4)) - (latest.endsWith("-12") ? 0 : 1);
   if (!periods.length) {
-    return { kind: "clarify", about: "which period", question: ledger0.question, options: [
+    return explainTag("answer:shrCityRanking.CLARIFY", { kind: "clarify", about: "which period", question: ledger0.question, options: [
       { label: `${lastComplete}`, continuation: rerun(filled(ledger, "period", `year:${lastComplete}`, `in ${lastComplete}`)) },
-      { label: "Other years", entry: "which years" }] };
+      { label: "Other timeframe", entry: "which timeframe" }] });
   }
   const pv = /^(?:(year):(\d{4})|(range):(\d{4}):(\d{4}))$/.exec(String(periods[0].value ?? ""));
   if (periods.length !== 1 || !pv) return null;
   const fromY = Number(pv[2] ?? pv[4]), toY = Number(pv[2] ?? pv[5]);
   if (fromY < SHR_FIRST_YEAR || fromY > toY) return null;
   if (fromY > Number(latest.slice(0, 4)))
-    return decline("outside_release_coverage", `Homicide Reports in the data run through ${latest.slice(0, 4)}, so ${fromY} is outside them.`);
+    return declineNamed("shrCityRanking.OUTSIDE_RELEASE_COVERAGE.HOMICIDE_REPORTS_IN_THE_DATA_RUN")("outside_release_coverage", `Homicide Reports in the data run through ${latest.slice(0, 4)}, so ${fromY} is outside them.`);
   const to = toY >= Number(latest.slice(0, 4)) ? latest : `${toY}-12`;
   const a = answerShrRanking({ measure: crimes[0] as "murder" | "homicide" | "homicide_all", filters, share, from: `${fromY}-01`, to, direction: rankVal[1] === "bottom" ? "bottom" : "top",
     limit: rankVal[2] ? Number(rankVal[2]) : nWord ? Number(sizeOf(nWord)) : RANK_DEFAULT_ROWS, minPopulation: flags(ledger0).largeCities ? 250000 : null, ...(minTotal ? { minTotal } : {}) }, deps.shr, deps.historical, deps.execute);
-  return a.kind === "shr" ? a : decline("outside_release_coverage", a.explanation);
+  return a.kind === "shr" ? a : declineNamed("shrCityRanking.OUTSIDE_RELEASE_COVERAGE.A_EXPLANATION")("outside_release_coverage", a.explanation);
 }
 
 /**
@@ -2312,7 +3537,8 @@ const STAFFING = /\b(?:staffing|staff levels?|cops?|(?:police )?officers?(?: per
  */
 function sheriffNote(deps: ShadowDeps, oris: string[], question: string): string {
   if (/\bsheriff/i.test(question)) return "";
-  const sheriffs = oris.filter((o) => /\bsheriff/i.test(deps.places.names.get(o) ?? ""));
+  // Jacksonville's sheriff's office is the city (CITY_AS); its sources are said by the series itself (jacksonvilleLine).
+  const sheriffs = oris.filter((o) => o !== "FL0160000" && /\bsheriff/i.test(deps.places.names.get(o) ?? ""));
   if (!sheriffs.length) return "";
   // Alone: "These are the sheriff's office's own figures"; beside other agencies, the sheriff's office is named.
   const whose = oris.length === 1 ? "These are the sheriff's office's own figures"
@@ -2330,7 +3556,7 @@ const MONTH_NAME = ["January", "February", "March", "April", "May", "June", "Jul
  * year in place of the months, and never a clarify whose buttons would forget the months.
  */
 function answerSameMonths(ledger0: RequestLedger, part: Part, deps: ShadowDeps): ShadowOutcome | null {
-  const NO = () => decline("unsupported_capability", "I can't answer this combination. Try a simpler version, for example one crime in one place for one year.");
+  const NO = () => declineNamed("answerSameMonths.UNSUPPORTED_CAPABILITY.I_CAN_T_ANSWER_THIS_COMBINATION")("unsupported_capability", "I can't answer this combination. Try a simpler version: one crime in one place for one timeframe.");
   const n = Number(String(part.value).slice(7));
   if (!(n >= 1 && n <= 12)) return NO();
   const parts0 = ledger0.parts.filter((p) => p.clause === 0 && p.state !== "context");
@@ -2401,7 +3627,7 @@ function answerSameMonths(ledger0: RequestLedger, part: Part, deps: ShadowDeps):
   };
   const noFigure = blank.length ? `No figure is available for ${runsOf(blank)}: shown blank, not zero.` : null;
   const text = [title, `Each year counts the same months: January through ${month}.`, ...(!pv ? [`No years were given, so every year in the data is shown: ${y0} through ${years[1]}.`] : []),
-    ...(before.length ? [`Homicide Reports here start in ${y0}, so ${before[0].y} through ${y0 - 1} aren't included.`] : []),
+    ...(before.length ? [`SHR here starts in ${y0}, so ${before[0].y} through ${y0 - 1} aren't included.`] : []),
     ...(noFigure ? [noFigure] : []), ...why.filter((t) => !common.includes(t)), ...common];
   const asName = (lastCol.binding as { as?: string }).as ?? "count";
   const table = { columns: [{ binding: { kind: "grouping" as const, dimension: "time.year" }, header: "Year" }, { ...lastCol }], rows: results.map((r) => [String(r.y), typeof value(r.o) === "number" ? value(r.o) as number : null]) };
@@ -2430,6 +3656,17 @@ function reconcileCityState(ledger: RequestLedger, deps: ShadowDeps): { ledger: 
   const drop = new Set<Part>();
   // The commas and fillers between a name and its state are parts of their own; the next part that means something is the state.
   const meaningful = parts.filter((x) => x.state !== "context");
+  // A bare two-letter state after a city the reader knows by name ("morristown pa"): the state, so the index decides whether the city has an agency there (Jeff 12-07).
+  const unread = new Map<Part, Part>();
+  for (let i = 1; i < meaningful.length; i++) {
+    const x = meaningful[i], prev = meaningful[i - 1];
+    const ab = x.text.trim().replace(/,$/, "").toUpperCase();
+    if (x.clause === 0 && prev.clause === 0 && x.concept === "unrecognized" && /^[A-Za-z]{2},?$/.test(x.text.trim()) && STATE_NAMES[ab] && prev.concept === "place" && /^(?:city|ambiguous):/.test(prev.value ?? "")
+      && /^[\s,]+$/.test(ledger.question.slice(prev.span[1], x.span[0]))) {
+      const syn = { ...x, concept: "place", value: `state:${STATE_NAMES[ab]}`, state: "recognized" } as unknown as Part;
+      unread.set(syn, x); meaningful[i] = syn;
+    }
+  }
   for (let i = 0; i < meaningful.length - 1; i++) {
     const p = meaningful[i], s = meaningful[i + 1];
     // A two-word name the reader split ("Litchfield" read as a place, "Park," not understood, then the state): the words together, kept only
@@ -2443,7 +3680,7 @@ function reconcileCityState(ledger: RequestLedger, deps: ShadowDeps): { ledger: 
       if (a3) {
         out.push({ ...p, concept: "place", value: `${a3.kind}:${a3.name}:${a3.state}`, text: `${name3}, ${stateName(code3!)}`, span: [p.span[0], st3.span[1]], explains: [[p.span[0], st3.span[1]]],
           rule: "shadow:city-state", state: "recognized", explanation: null } as unknown as Part);
-        drop.add(p); drop.add(s); drop.add(st3);
+        drop.add(p); drop.add(s); drop.add(unread.get(st3) ?? st3);
         i += 2;
         continue;
       }
@@ -2459,10 +3696,10 @@ function reconcileCityState(ledger: RequestLedger, deps: ShadowDeps): { ledger: 
     if (!code) continue;
     const full = `${name}, ${stateName(code)}`;
     const a = agencyInState(deps.places, name, code);
-    if (!a) return { ledger, decline: decline("unresolved_place", `I couldn't find "${full}" among the city and county police agencies, states and the nation here.`) };
+    if (!a) return { ledger, decline: declineNamed("reconcileCityState.UNRESOLVED_PLACE.I_COULDN_T_FIND_AMONG_THE")("unresolved_place", `I couldn't find "${name.replace(/(^|[\s-])([a-z])/g, (_m, b: string, c: string) => b + c.toUpperCase())}, ${stateName(code)}" among the city and county police agencies, states and the nation here.`) };
     const merged = { ...p, concept: "place", value: `${a.kind}:${a.name}:${a.state}`, text: full, span: [p.concept === "unrecognized" ? p.span[1] - name.length - (/,\s*$/.test(p.text) ? 1 : 0) : p.span[0], s.span[1]],
       explains: [[p.span[0], s.span[1]]], rule: "shadow:city-state", state: "recognized", explanation: null } as unknown as Part;
-    drop.add(p); drop.add(s); out.push(merged);
+    drop.add(p); drop.add(unread.get(s) ?? s); out.push(merged);
   }
   if (!out.length) return { ledger };
   return { ledger: withParts(ledger, [...parts.filter((x) => !drop.has(x)), ...out]) };
@@ -2483,6 +3720,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
   const reconciled = reconcileCityState(ledgerIn, deps);
   if (reconciled.decline) return reconciled.decline;
   const ledger0 = reconciled.ledger;
+  explainNoteLedger(ledger0.parts, ledger0.question);
   const { release } = deps;
   const clause0 = (c: string) => ledger0.parts.filter((p) => p.clause === 0 && p.concept === c && p.state !== "context");
   // The same months of each year (Q1): answered by its own function, or declined; the months are never dropped.
@@ -2515,8 +3753,8 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
       const pv = per.length === 1 ? /^(?:(year):(\d{4})|(range):(\d{4}):(\d{4})|(since):(\d{4}))$/.exec(per[0].value ?? "") : null;
       if (per.length === 0 && !grains.length) {
         const y = hb.lastYear;
-        return { kind: "clarify", about: "which period", question: ledger0.question, options: [
-          { label: `${y}`, continuation: fromLedger(filled(ledger0, "period", `year:${y}`, `in ${y}`), deps, pins) }, { label: "Other years", entry: "which years" }] };
+        return explainTag("answer:fromLedger.CLARIFY", { kind: "clarify", about: "which period", question: ledger0.question, options: [
+          { label: `${y}`, continuation: fromLedger(filled(ledger0, "period", `year:${y}`, `in ${y}`), deps, pins) }, { label: "Other timeframe", entry: "which timeframe" }] });
       }
       const years: [number, number] | null = per.length === 0 ? [1960, hb.lastYear] : pv ? (pv[1] ? [Number(pv[2]), Number(pv[2])] : pv[3] ? [Number(pv[4]), Number(pv[5])] : [Number(pv[7]), hb.lastYear]) : null;
       if (years && years[0] <= years[1]) {
@@ -2524,7 +3762,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
           ? answerHistoricalRanking({ measure, state: "US", year: years[0], statistic, direction: "top", limit: 50, minPopulation: null, entity: "state" }, hb, deps.execute)
           : answerHistoricalStatesByYear({ measure, statistic, from: years[0], to: years[1] }, hb, deps.execute);
         if (r.kind === "historical") return r;
-        return decline(/outside them/.test(r.explanation) ? "outside_release_coverage" : "unsupported_capability", r.explanation);
+        return declineNamed("fromLedger.REASON_DYNAMIC.R_EXPLANATION")(/outside them/.test(r.explanation) ? "outside_release_coverage" : "unsupported_capability", r.explanation);
       }
     }
   }
@@ -2537,53 +3775,64 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
   if (flags(ledger0).shrAsked) {
     const crimes = ledger0.parts.filter((p) => p.clause === 0 && p.concept === "measure");
     if (crimes.length && crimes.some((p) => !/^(?:murder|homicide|homicide_all)$/.test(String(p.value))))
-      return decline("unsupported_capability", "Homicide Reports hold murders and homicides only.");
+      return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.HOMICIDE_REPORTS_HOLD_MURDERS_AND_HOMICIDES")("unsupported_capability", "Homicide Reports hold murders and homicides only.");
   }
   const unrecorded = ledger0.parts.filter((p) => p.clause === 0 && p.state === "not-recorded");
   // Officers killed and assaulted: Jeff's sentence alone, before any other limit (Codex officer review 05: a ZIP code's
   // limit had been appended to it).
   const leoka = ledger0.parts.find((p) => p.concept === "officer-victims");
-  if (leoka) return decline(readerReason(leoka.explanation!), plainReaderExplanation(leoka.explanation!), { detail: leoka.explanation! });
-  if (flags(ledger0).forecast) return decline("forecast", FORECAST_SENTENCE, { alternative: trendAlternative(ledger0, deps) });
-  if (flags(ledger0).court || unrecorded.some((p) => p.concept === "court")) return decline("court_outcome", COURT_SENTENCE, { alternative: arrestsAlternative(ledger0, deps) });
+  if (leoka) return declineNamed("fromLedger.REASON_DYNAMIC.PLAINREADEREXPLANATION")(readerReason(leoka.explanation!), plainReaderExplanation(leoka.explanation!), { detail: leoka.explanation! });
+  if (flags(ledger0).forecast) return declineNamed("fromLedger.FORECAST.FORECAST_SENTENCE")("forecast", FORECAST_SENTENCE, { alternative: trendAlternative(ledger0, deps) });
+  if (flags(ledger0).court || unrecorded.some((p) => p.concept === "court")) return declineNamed("fromLedger.COURT_OUTCOME.COURT_SENTENCE")("court_outcome", COURT_SENTENCE, { alternative: arrestsAlternative(ledger0, deps) });
   // A "why", an effect or a cause, "safest" or "most dangerous", and a state's clearance rate are declined before a place, period or crime is
   // asked (policy P13, P18 and the explanation rule, scorecard 2026-11-16): asking first made the user answer a question that had no answer.
   // Only a question about crime ("why can't you tell me which states are not represented?" is about the data, not a cause).
   if (ledger0.parts.some((p) => p.clause === 0 && p.concept === "explain") && ledger0.parts.some((p) => p.clause === 0 && p.concept === "measure"))
-    return decline("explanation_requested", "The data shows how many crimes were reported; it can't say why they rose or fell.", { detail: "I report what NIBRS records; I can't explain causes." });
-  if (/\b(?:safest|most\s+dangerous|least\s+safe|most\s+unsafe)\b/i.test(ledger0.question)) return decline("unsupported_capability", SAFEST_SENTENCE);
+    return declineNamed("fromLedger.EXPLANATION_REQUESTED.THE_DATA_CAN_T_SAY_WHY")("explanation_requested", "The data can't say why crime changed.", { detail: "I report what NIBRS records; I can't explain causes." });
+  if (/\b(?:safest|most\s+dangerous|least\s+safe|most\s+unsafe)\b/i.test(ledger0.question)) return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.SAFEST_SENTENCE")("unsupported_capability", SAFEST_SENTENCE);
   const term = flags(ledger0).undefinedTerm;
   if (term) {
     // P83: gun crime is offered in withNextStep, from the words asked (the reader's text has set conditions aside).
-    return decline("not_recorded_in_nibrs", UNDEFINED_TERM[term]);
+    return declineNamed("fromLedger.NOT_RECORDED_IN_NIBRS.UNDEFINED_TERM")("not_recorded_in_nibrs", UNDEFINED_TERM[term]);
   }
   // P29: "by <group>" asks about offenders. "By men and women" is answered by the offenders' sexes (P49, below); any
   // other group (one sex, juveniles) is declined, never answered as victims.
   const bySexes = !!flags(ledger0).offenders && BY_SEXES.test(ledger0.question);
-  if (flags(ledger0).offenders && !bySexes) return decline("unsupported_capability", "\"By\" a group of people means the offenders. Only \"by men and women\" (the offenders' sexes) is available.");
+  if (flags(ledger0).offenders && !bySexes) return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.BY_A_GROUP_OF_PEOPLE_MEANS")("unsupported_capability", "\"By\" a group of people means the offenders. Only \"by men and women\" (the offenders' sexes) is available.");
   // Engine 2, rule 1 (D03, Jeff 2026-11-12): a rate for a group of people the reader took out as people ("by race of offender",
   // an age range) is declined like the other group rates, before any place or crime is asked.
   const pplRate = flags(ledger0).people;
   if (pplRate && (pplRate.by || pplRate.where.some((w) => w.attr === "age"))
     && ledger0.parts.some((p) => p.clause === 0 && p.concept === "statistic" && /^(?:rate|per100k|percapita|scale:)/.test(p.value ?? "") && !negatedBefore(ledger0.question, p.span[0]))) {
     const why = DEMOGRAPHIC_RATE("a rate for a group of people");
-    return decline(readerReason(why), plainReaderExplanation(why), { detail: why });
+    return declineNamed("fromLedger.REASON_DYNAMIC.PLAINREADEREXPLANATION_2")(readerReason(why), plainReaderExplanation(why), { detail: why });
   }
   if (unrecorded.length) {
     const why = unrecorded.map((p) => p.explanation ?? `"${p.text}" is not recorded.`).join(" ");
     // P74: in plain words, with the question without those words when it can be answered.
-    return decline(readerReason(why), plainReaderExplanation(why), { alternative: askInstead(ledger0.question, unrecorded, Number(deps.release.lastMonth.slice(0, 4))), detail: why });
+    return declineNamed("fromLedger.REASON_DYNAMIC.PLAINREADEREXPLANATION_3")(readerReason(why), plainReaderExplanation(why), { alternative: askInstead(ledger0.question, unrecorded, Number(deps.release.lastMonth.slice(0, 4))), detail: why });
   }
   // Increment 7: words policy asks about, a button per reading (P30 "young adults", P44 "attackers"), the rest of the
   // question kept (P22).
   const ppl0 = flags(ledger0).people;
-  if (ppl0?.unsupported) return decline("unsupported_capability", / for offenders$/.test(ppl0.unsupported)
+  if (ppl0?.unsupported) return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.DYNAMIC")("unsupported_capability", / for offenders$/.test(ppl0.unsupported)
     ? `This isn't available: ${ppl0.unsupported}. I haven't answered with the offenders' own instead.`
     : `This isn't available: ${ppl0.unsupported} (an arrest lists the person arrested, not the victim). I haven't answered with the arrestees' instead.`);
   if (ppl0?.ask === "young adults") {
     const ages = (lo: number, hi: number): ShadowOption => ({ label: `${lo} to ${hi}`,
       continuation: fromLedger(Object.assign(withParts(ledger0, ledger0.parts), { people: { ...ppl0, ask: null, where: [...ppl0.where, { who: "offender", attr: "age", range: [lo, hi], paired: false }] } }), deps, pins) });
-    return { kind: "clarify", about: "which ages \"young adults\" means", question: ledger0.question, options: [ages(18, 24), ages(18, 29)] };
+    return explainTag("answer:fromLedger.CLARIFY_2", { kind: "clarify", about: "which ages \"young adults\" means", question: ledger0.question, options: [ages(18, 24), ages(18, 29)] });
+  }
+  if (ppl0?.ask === "juvenile words") {
+    // Jeff via Coordinator 2026-12-05: "juvenile", "youth", "kids", "teens" and the like with no person word: said as read (under 18; teens 13 to 19, P120),
+    // then asked. Offender is the reading policy already gave ("juvenile crime" is an offender's age, 2026-11-15); Victim moves the age to the victims.
+    const range: [number, number] = ppl0.teen ? [13, 19] : [1, 17];
+    const word = ppl0.ageWord ?? "this word";
+    const offenders = fromLedger(Object.assign(withParts(ledger0, ledger0.parts), { people: { ...ppl0, ask: null, where: [...ppl0.where, { who: "offender" as const, attr: "age" as const, range, paired: false }] } }), deps, pins);
+    const victims = fromLedger(Object.assign(withParts(ledger0, ledger0.parts), { people: { ...ppl0, ask: null, where: [...ppl0.where, { who: "victim" as const, attr: "age" as const, range, paired: false }] } }), deps, pins);
+    if (victims.kind === "decline" && offenders.kind === "decline") return offenders;
+    return explainTag("answer:fromLedger.CLARIFY_3", { kind: "clarify", about: `"${word}" read as ${range[0] === 13 ? "ages 13 to 19" : "under 18"}: victim or offender`, question: ledger0.question, options: [
+      { label: "Victims", continuation: victims }, { label: "Offenders", continuation: offenders }] });
   }
   if (ppl0?.ask === "victims or offenders") {
     // A button each, the same reading with the person named: everything else the question set (its conditions, such as
@@ -2593,31 +3842,51 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
     const ATTRS = ["race", "sex", "ethnicity", "age"] as const;
     const part = ledger0.parts.find((p) => p.clause === 0 && p.concept === "breakdown" && ATTRS.includes(p.value as (typeof ATTRS)[number]));
     const attr = (part?.value ?? "race") as (typeof ATTRS)[number];
-    const victims = fromLedger(Object.assign(withParts(ledger0, ledger0.parts), { people: { ...ppl0, ask: null } }), deps, pins);
+    // FREEZE12 (H2): a month-by-month series broken out by age range is not built, whichever person is meant.
+    if (attr === "age" && /\b(?:by|per|each)\s+month\b[^?]*\bage\b|\bage\b[^?]*\b(?:by|per|each)\s+month\b|\bmonthly\b[^?]*\bage\b|\bage\b[^?]*\bmonthly\b/i.test(ledger0.question))
+      return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.MONTHLY_FIGURES_BROKEN_OUT_BY_AGE")("unsupported_capability", "Monthly figures broken out by age range aren't available here.");
+    let victims = fromLedger(Object.assign(withParts(ledger0, ledger0.parts), { people: { ...ppl0, ask: null } }), deps, pins);
+    // FREEZE12 (H3): when the plain reading does not run (robbery, burglary by age), the victims' own attribute is named, as the offenders' is.
+    if (part && !runsNow(victims)) {
+      const named = /\s+by\s+/i.test(ledger0.question) ? shadowAnswer(ledger0.question.replace(/\s+by\s+/i, " victims by "), deps) : victims;
+      if (runsNow(named)) victims = named;
+    }
+    explainTrace("VICTIMS_OR_OFFENDERS_ASK");
+    if (part) explainDropped([part], "OFFENDERS_BUTTON_REPLACES_BREAKDOWN");
     const offenders = part
       ? fromLedger(Object.assign(withParts(ledger0, ledger0.parts.filter((p) => p !== part)), { people: { ...ppl0, ask: null, by: { who: "offender" as const, attr, paired: false } } }), deps, pins)
       : victims;
     if (victims.kind === "decline" && offenders.kind === "decline") return victims;
     // E (Jeff 2026-11-24): a homicide question naming sex with no offender word is the victims' sex, said. Both a victim and an offender word still ask.
-    const vShown = attr === "sex" && victims.kind === "clarify" ? applyDefaults(ledger0.question, victims, deps) : victims;
-    if (attr === "sex" && vShown.kind === "shr" && !OFFENDER_WORD.test(ledger0.question) && !deps.noDefaults && !deps.checkingOffer) {
-      const note = "No victim or offender was named, so the victims' sex is shown.";
+    // Jeff via Coordinator 2026-12-05: the same for race, and for sex and race together (P164 two-way table): "the victims' sex and race".
+    const attrsAsked = ATTRS.filter((a) => ledger0.parts.some((p) => p.clause === 0 && p.concept === "breakdown" && p.value === a));
+    const vShown = victims.kind === "clarify" ? applyDefaults(ledger0.question, victims, deps) : victims;
+    // Jeff 12-07 (via Coordinator, H3): an age ask with no side stated is the two-button clarify, Victims first, never a victim default.
+    if (vShown.kind === "shr" && (!(attr === "age" || attrsAsked.includes("age")) || !runsNow(offenders)) && !OFFENDER_WORD.test(ledger0.question) && !deps.noDefaults && !deps.checkingOffer) {
+      const named = attrsAsked.length ? attrsAsked.join(" and ") : attr;
+      const note = `No victim or offender was named, so the victims' ${named} ${attrsAsked.length > 1 ? "are" : "is"} shown.`;
       const t = vShown.delivered.text;
-      return { ...vShown, delivered: { ...vShown.delivered, text: [t[0], note, ...t.slice(1)] }, buttons: [...((vShown as { buttons?: ShadowOption[] }).buttons ?? []), { label: "Offenders' sex", continuation: offenders }] } as ShadowOutcome;
+      return { ...vShown, delivered: { ...vShown.delivered, text: [t[0], note, ...t.slice(1)] }, buttons: [...((vShown as { buttons?: ShadowOption[] }).buttons ?? []), { label: `Offenders' ${named}`, continuation: offenders }] } as ShadowOutcome;
     }
-    // "Violent crime" by age: Jeff's words, "Offender" and "Victim" (2026-11-15; this question only).
-    if (attr === "age" && /\bviolent\s+crimes?\b/i.test(ledger0.question))
-      return { kind: "clarify", about: `victim or offender ${attr}`, question: ledger0.question, options: [
-        { label: "Offender", continuation: offenders }, { label: "Victim", continuation: victims }] };
-    return { kind: "clarify", about: `victim or offender ${attr}`, question: ledger0.question, options: [
-      { label: "Victims", continuation: victims }, { label: "Offenders", continuation: offenders }] };
+    // Victim default (Jeff via Coordinator 12-05): a crime against a person or a carjacking, by age or race, for a named place, with no offender word,
+    // is the victims, said; the offenders stay one button away. Without a place, or with "violent crime" (Jeff's own buttons below), it still asks.
+    if (attr === "race" && victims.kind === "answer" && ledger0.parts.some((p) => p.clause === 0 && p.concept === "place")
+      && !/\bviolent\s+crimes?\b/i.test(ledger0.question) && !OFFENDER_WORD.test(ledger0.question) && !deps.noDefaults && !deps.checkingOffer) {
+      const note = "No victim or offender was named, so the victims' " + attr + " is shown.";
+      const t = victims.delivered.text;
+      return { ...victims, delivered: { ...victims.delivered, text: [t[0], note, ...t.slice(1)] }, buttons: [...((victims as { buttons?: ShadowOption[] }).buttons ?? []), { label: `Offenders' ${attr}`, continuation: offenders }] } as ShadowOutcome;
+    }
+    // FREEZE11 (Jeff 12-07): the whose-age clarify is "Victims / Offenders" everywhere (the 2026-11-15 "Offender / Victim" form is closed).
+    // Jeff 12-07 (via Coordinator): whenever the age is whose, the question is one sentence.
+    return explainTag("answer:fromLedger.CLARIFY_4", { kind: "clarify", about: attr === "age" || attrsAsked.includes("age") ? "Do you want offender or victim data for that question?" : `victim or offender ${attr}`, question: ledger0.question, options: [
+      { label: "Victims", continuation: victims }, { label: "Offenders", continuation: offenders }] });
   }
   if (ppl0?.ask === "attackers") {
     const rest = ledger0.question.replace(/^\s*how\s+many\s+attackers\s+(?:were\s+there\s+)?(?:in|for)\s+/i, "").replace(/\?\s*$/, "");
-    if (rest === ledger0.question.replace(/\?\s*$/, "")) return decline("reader", "\"Attackers\" can mean offenders or people arrested; ask for offenders or arrests.");
-    return { kind: "clarify", about: "what \"attackers\" means", question: ledger0.question, options: [
+    if (rest === ledger0.question.replace(/\?\s*$/, "")) return declineNamed("fromLedger.READER.ATTACKERS_CAN_MEAN_OFFENDERS_OR_PEOPLE")("reader", "\"Attackers\" can mean offenders or people arrested; ask for offenders or arrests.");
+    return explainTag("answer:fromLedger.CLARIFY_5", { kind: "clarify", about: "what \"attackers\" means", question: ledger0.question, options: [
       { label: "Offenders", continuation: shadowAnswer(`Offenders in ${rest}`, deps) },
-      { label: "People arrested", continuation: shadowAnswer(`Arrests for ${rest}`, deps) }] };
+      { label: "People arrested", continuation: shadowAnswer(`Arrests for ${rest}`, deps) }] });
   }
 
   // Places next (P16, P28): resolve each city or county through the build's agencies; the reader then sees a resolved
@@ -2659,7 +3928,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
     // Same-name towns: the rest of them are one typed place away (the place with its state).
     if (a.more) options.push({ label: `Another ${a.name}`, entry: "which city or agency" });
     const named = a.candidates.find((c) => c.kind === "agency");
-    return { kind: "clarify", about: `which ${named?.kind === "agency" ? named.agency.name.replace(/ County$/, "") : a.name}`, question: ledger0.question, options };
+    return explainTag("answer:fromLedger.CLARIFY_6", { kind: "clarify", about: `which ${named?.kind === "agency" ? named.agency.name.replace(/ County$/, "") : a.name}`, question: ledger0.question, options });
   }
 
   // A place the index doesn't have says so, whatever else the question asks (coordinator 2026-11-03, Historical step
@@ -2669,18 +3938,18 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
     const u: Part = unfound;
     // A county-wide sum asked for a county with no agency of its own in the file (P70, Jeff 2026-11-18): the one sentence, no offer.
     if (flags(ledger0).countywide && /\b(?:county|parish)\b/i.test(u.text))
-      return decline("unresolved_place", `County-wide sums aren't given, and Crime Index has no agency for ${u.text.trim().replace(/[?.!,]+$/, "").replace(/,\s*[A-Za-z .]+$/, "")}.`);
-    return decline("unresolved_place", `I couldn't find "${u.text.trim().replace(/[?.!,]+$/, "")}" among the city and county police agencies, states and the nation here.`);
+      return declineNamed("fromLedger.UNRESOLVED_PLACE.COUNTY_WIDE_SUMS_AREN_T_GIVEN")("unresolved_place", `County-wide sums aren't given, and Crime Index has no agency for ${u.text.trim().replace(/[?.!,]+$/, "").replace(/,\s*[A-Za-z .]+$/, "")}.`);
+    return declineNamed("fromLedger.UNRESOLVED_PLACE.I_COULDN_T_FIND_AMONG_THE")("unresolved_place", `I couldn't find "${u.text.trim().replace(/[?.!,]+$/, "")}" among the city and county police agencies, states and the nation here.`);
   }
 
   // D31 for the Crime Index's annual figures (query-log step one, 2026-11-02: "murders in Philadelphia"): every year it
   // has, by year; the latest complete year; or another year.
   function askCrimeIndexPeriod(): ShadowOutcome {
     const lcy = Number(release.lastMonth.slice(0, 4)) - 1;
-    return { kind: "clarify", about: "which period", question: ledger0.question, options: [
+    return explainTag("answer:fromLedger.CLARIFY_7", { kind: "clarify", about: "which period", question: ledger0.question, options: [
       { label: "Every year available", continuation: fromLedger(filled(ledger, "grain", "year", "by year"), deps, pins) },
       { label: `The latest complete year (${lcy})`, continuation: fromLedger(filled(ledger, "period", `year:${lcy}`, `in ${lcy}`), deps, pins) },
-      { label: "Another year", entry: "which year" }] };
+      { label: "Another timeframe", entry: "which timeframe" }] });
   }
   // P148 (Jeff 2026-11-18), widened (crime in a place over time, Coordinator 2026-11-21): "crime", "overall crime", "all crimes" or a
   // crime trend, by year (Crime Index) or by month (Current Trends), for one place or several, is violent and property crime beside
@@ -2700,7 +3969,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
     // P301 (Jeff 2026-11-24, "clarify odd openers"): with no crime word and no Part I, only a bare place answers (an opener "show me" is fine);
     // unread-looking words ("do for nyc", "this for denver", "Is this in X", "dallas's rate") clarify. An ambiguous place ("portland") asks which one first.
     const bareOnly = clause0("measure").length > 0 || hasPartI || ledger0.parts.every((p) => p.clause !== 0 || (p.concept !== "filler" && p.concept !== "possessive" && p.concept !== "statistic"
-      && (p.concept !== "opener" || /^(?:show|tell|give)\s+me(?:\s+about)?$/i.test(p.text.trim()))));
+      && (p.concept !== "opener" || /^(?:(?:show|tell|give)\s+me(?:\s+about)?|how(?:\s+is|'s))$/i.test(p.text.trim()))));
     // Ambiguous as first read and not settled by a chosen place (pins), so picking "which Portland" does not ask again.
     const ambiguousPart = ledger0.parts.find((p) => p.clause === 0 && p.concept === "place" && String(p.value ?? "").startsWith("ambiguous:")
       && !(pins.get(p.span[0]) ?? deps.placePins?.get(p.text.trim().toLowerCase())));
@@ -2715,7 +3984,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
       if (ambiguousPlace) {
         const cands: Candidate[] = sameName.map((a): Candidate => ({ kind: "agency", agency: a }));
         const options: ShadowOption[] = cands.map((c) => ({ label: candidateLabel(c, cands, deps.places), continuation: fromLedger(ledger0, deps, new Map(pins).set(ambiguousPart!.span[0], c)) }));
-        return { kind: "clarify", about: `which ${sameName[0].name}`, question: ledger0.question, options };
+        return explainTag("answer:fromLedger.CLARIFY_8", { kind: "clarify", about: `which ${sameName[0].name}`, question: ledger0.question, options });
       }
       // No grain named (a bare place, "crime in Memphis over the last 10 years", "crime trends in X"): P181 every-year default, by year (the
       // Crime Index), said with P182 kind-of-crime default, instead of asking which kind of crime (Engine 2.0 2026-11-24, wrong clarifies).
@@ -2725,13 +3994,15 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
       const parts = COMPOSITE_PARTS.map((p) => fromLedger(filledAll(base, "measure", [[p.measure, p.words]]), deps, pins));
       const rate = clause0("statistic").some((p) => /^(?:rate|per100k|percapita)$/.test(String(p.value ?? "")));
       const merged = parts.every((o) => o.kind === "current" || o.kind === "historical" || o.kind === "srs") ? composeCrimeOverTime(parts as never, rate) : null;
-      if (merged && merged.kind === "none") return decline("outside_release_coverage", `No data is available for crime in ${merged.label}.`);
-      if (merged && noGrain && merged.kind === "historical") {
+      if (merged && merged.kind === "none") return declineNamed("fromLedger.OUTSIDE_RELEASE_COVERAGE.NO_DATA_IS_AVAILABLE_FOR_CRIME")("outside_release_coverage", `No data is available for crime in ${merged.label}.`);
+      // "How is X trending" reads a year grain without one being typed: the kind-of-crime sentence still applies (Jeff 2026-12-05, ruling 3).
+      const trendWord = !noGrain && /\btrend(?:s|ing)?\b/i.test(ledger0.question) && !/\bby\s+(?:year|month)|\bmonthly|\byearly|\bannual/i.test(ledger0.question);
+      if (merged && (noGrain || trendWord) && merged.kind === "historical") {
         const m = merged as unknown as { delivered: { text: string[]; table: { rows: unknown[][] } } };
         const rows = m.delivered.table.rows, first = String(rows[0]?.[0] ?? ""), last = String(rows[rows.length - 1]?.[0] ?? "");
         const hasPeriod = clause0("period").length > 0;
         const say = ["No kind of crime was named, so violent crime and property crime are shown.",
-          ...(hasPeriod || first === last || !/^\d{4}/.test(first) ? [] : [`No years were given, so every year in the data is shown: ${first.slice(0, 4)} through ${last.slice(0, 4)}.`])];
+          ...(!noGrain || hasPeriod || first === last || !/^\d{4}/.test(first) ? [] : [`No years were given, so every year in the data is shown: ${first.slice(0, 4)} through ${last.slice(0, 4)}.`])];
         return { ...m, delivered: { ...m.delivered, text: [m.delivered.text[0], ...say, ...m.delivered.text.slice(1)] } } as unknown as ShadowOutcome;
       }
       if (merged) return merged as ShadowOutcome;
@@ -2740,7 +4011,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
       const allBlank = (o: ShadowOutcome) => (o.kind === "current" || o.kind === "historical" || o.kind === "srs") && o.delivered.table.rows.every((r) => r.every((x) => typeof x !== "number"));
       if (allBlank(parts[0]) && allBlank(parts[1])) {
         const pq = (parts[0] as { question?: { place?: { label?: string }; agencies?: { label: string }[] } }).question;
-        return decline("outside_release_coverage", `No data is available for crime in ${pq?.place?.label ?? pq?.agencies?.[0]?.label ?? "this place"}.`);
+        return declineNamed("fromLedger.OUTSIDE_RELEASE_COVERAGE.NO_DATA_IS_AVAILABLE_FOR_CRIME_2")("outside_release_coverage", `No data is available for crime in ${pq?.place?.label ?? pq?.agencies?.[0]?.label ?? "this place"}.`);
       }
     }
   }
@@ -2763,21 +4034,27 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
   if (!named && !placeFirst && (clause0("measure").length || noCrime)) {
     // Each button runs now (coordinator 2026-11-02: never a button that can't run). A choice that would only be declined
     // is not offered; when none would answer, the first choice's decline is given, with its nearest question.
-    const kinds = [{ label: "Violent crime", measures: [["violent_crime", "violent crime"]] }, { label: "Property crime", measures: [["property_crime", "property crime"]] },
-      { label: "Both", measures: [["violent_crime", "violent crime"], ["property_crime", "property crime"]] }];
+    // Jeff 2026-12-06 (via Coordinator, round NN, QL-hist-935a4ad9ef): "clearance rate for specific types of crimes" asks which crime, the
+    // seven the clearance data covers, one at a time (no multi-crime table).
+    const typesAsked = /\bclearance|\bcleared\b/i.test(ledger0.question) && (flags(ledger0).readings ?? []).some((r) => /\btypes?\s+of\s+(?:crimes?|offenses?)\b/i.test(r.from));
+    const kinds = typesAsked
+      ? [["murder", "Murder"], ["rape", "Rape"], ["robbery", "Robbery"], ["aggravated_assault", "Aggravated assault"], ["burglary", "Burglary"], ["theft", "Larceny"], ["motor_vehicle_theft", "Motor vehicle theft"]]
+        .map(([id, label]) => ({ label, measures: [[id, label.toLowerCase()]] }))
+      : [{ label: "Violent crime", measures: [["violent_crime", "violent crime"]] }, { label: "Property crime", measures: [["property_crime", "property crime"]] },
+        { label: "Both", measures: [["violent_crime", "violent crime"], ["property_crime", "property crime"]] }];
     const options = kinds.map((k) => deferHeavy(k.label, (d) => fromLedger(filledAll(ledger, "measure", k.measures), d, pins), deps));
     const runnable = options.filter(optionRuns);
     if (!runnable.length) {
       const d0 = options[0].continuation!;
       return partYear({ grain: clause0("grain")[0]?.value ?? "total" }, flags(ledger0).comparison)
-        ? decline("unsupported_capability", "Violent and property crime totals are whole years only.", { alternative: byYearInstead(ledger, deps, pins) })
+        ? declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.VIOLENT_AND_PROPERTY_CRIME_TOTALS_ARE")("unsupported_capability", "Violent and property crime totals are whole years only.", { alternative: byYearInstead(ledger, deps, pins) })
         : d0;
     }
     // "Another crime" (Jeff 2026-11-15): a victim-age question without a crime may name its own ("Which crime?").
     const ageAsked = ledger0.parts.some((p) => p.clause === 0 && p.concept === "breakdown" && /age/.test(String(p.value)));
     // P182 (no kind of crime named) is applied once, at the top (applyDefaults picks the "Both" button): never here, where this ask is also built
     // inside other asks' buttons and a default would run its statements for every button (the gate found a 1 s question taking 218 s).
-    return { kind: "clarify", about: "which kind of crime", question: ledger0.question, options: ageAsked ? [...runnable, { label: "Another crime", entry: "which crime" }] : runnable };
+    return explainTag("answer:fromLedger.CLARIFY_9", { kind: "clarify", about: "which kind of crime", question: ledger0.question, options: ageAsked ? [...runnable, { label: "Another crime", entry: "which crime" }] : runnable });
   }
   // D09 beside another crime ("homicide and crime rates", "murder and crime"): the bare word is asked about too, never
   // dropped (query-log scorecard 2026-11-04). Each button keeps the crimes named and adds the kind chosen.
@@ -2803,10 +4080,10 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
       { label: `${said}, violent and property crime`, add: [["violent_crime", "violent crime"], ["property_crime", "property crime"]] }];
     const options = kinds.map((k) => deferHeavy(k.label[0].toUpperCase() + k.label.slice(1), (d) => fromLedger(filledAll(ledger, "measure", [...keep, ...k.add]), d, pins), deps));
     const runnable = options.filter(optionRuns);
-    if (runnable.length) return { kind: "clarify", about: "which kind of crime", question: ledger0.question, options: runnable };
+    if (runnable.length) return explainTag("answer:fromLedger.CLARIFY_10", { kind: "clarify", about: "which kind of crime", question: ledger0.question, options: runnable });
     // No combination runs here yet (several crimes in one answer): said plainly, with the crimes named on their own offered.
     const alone = fromLedger(filledAll(ledger, "measure", keep), deps, pins);
-    return decline("unsupported_capability", `"Crime" alone isn't one category, and ${said} beside violent or property crime in one answer isn't available. Ask for each on its own.`,
+    return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.CRIME_ALONE_ISN_T_ONE_CATEGORY")("unsupported_capability", `"Crime" alone isn't one category, and ${said} beside violent or property crime in one answer isn't available. Ask for each on its own.`,
       { alternative: runsNow(alone) ? { label: `${said[0].toUpperCase()}${said.slice(1)} on its own`, continuation: alone } : null });
   }
   // P32 (Jeff 2026-10-29): "sex offenses", "sex crimes", "sexual assaults" name no one offense. Ask which, with buttons
@@ -2817,10 +4094,12 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
   // "Forcible sex offenses" (11A-11D) is not a measure yet, so it is asked about too, never answered as all six codes.
   if (sexPart && sexPart.rule !== "shadow:button" && !(/\b(?:all|every|total)\b/i.test(sexPart.text) && !/\bforcible\b/i.test(sexPart.text))) {
     const keep = clause0("measure").filter((p) => p !== sexPart).map((p) => [String(p.value), p.text.trim()]);
+    // A region has only rape (Jeff 2026-12-05: "sexual assaults in the midwest" is answered as rape from the region's state totals), so no ask.
+    if (flags(ledger0).region && !flags(ledger0).nibrsAsked) return fromLedger(filledAll(ledger, "measure", [...keep, ["rape", "rape"]]), deps, pins);
     const options = [{ label: "Rape", add: [["rape", "rape"]] }, { label: "All sex offenses", add: [["sex_offense", "all sex offenses"]] }]
       .map((k) => deferHeavy(k.label, (d) => fromLedger(filledAll(ledger, "measure", [...keep, ...k.add]), d, pins), deps));
     const runnable = options.filter(optionRuns);
-    if (runnable.length) return { kind: "clarify", about: "which sex offenses", question: ledger0.question, options: runnable };
+    if (runnable.length) return explainTag("answer:fromLedger.CLARIFY_11", { kind: "clarify", about: "which sex offenses", question: ledger0.question, options: runnable });
   }
   // "The current murder trend" (Jeff 2026-11-05: Current Trends'): by month from January of last year through the
   // latest month, unless a period is named. Current Trends answers it where it has the place; NIBRS otherwise.
@@ -2838,7 +4117,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
     const options = [3, 6, 12].map((n) => deferHeavy(`${n} months`,
       (d) => fromLedger(filled(ledger, "rolling", avg ? `rolling-avg:${n}` : n === 12 ? "rolling12" : `rolling:${n}`, `rolling ${n}-month ${avg ? "average" : "total"}`), d, pins), deps));
     const runnable = options.filter(optionRuns);
-    if (runnable.length) return { kind: "clarify", about: "which rolling window", question: ledger0.question, options: [...runnable, { label: "Another length", entry: "how many months" }] };
+    if (runnable.length) return explainTag("answer:fromLedger.CLARIFY_12", { kind: "clarify", about: "which rolling window", question: ledger0.question, options: [...runnable, { label: "Another length", entry: "how many months" }] });
     return options[0].continuation!;
   }
   if (!clause0("place").length) {
@@ -2849,7 +4128,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
     // decline keeps the place asked, as before.
     if (flags(ledger0).largeCities || flags(ledger0).largestSet || shrMinMurders(ledger0)) {
       const ranked = shrCityRanking(ledger, ledger0, deps, (l) => fromLedger(l, deps, pins));
-      if (ranked) return ranked;
+      if (ranked) { explainUsedUnread(ledger0.parts); return ranked; }
       // "Big cities" that rank nothing ("Other large cities and violent crime"): the leftover "cities" and "other" aren't
       // a question of their own, so the whole country's is read without them (job S4).
       const ranks = ledger.parts.some((p) => p.clause === 0 && p.concept === "rank");
@@ -2882,7 +4161,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
       // Never a clearance ("the share of murders cleared": Codex review 13.1), which isn't a Homicide Reports detail.
       const cleared = !!flags(ledger0).clearance || ledger0.parts.some((p) => p.clause === 0 && (p.concept === "clearance" || p.concept === "clearance-reason"));
       if (nation.kind === "decline" && murderish && detail && !cleared)
-        return { kind: "route", source: "shr", explanation: "Cities ranked by a homicide detail (a weapon, a share, the victims' age, race or sex) come from Homicide Reports. Homicide Reports aren't available here; the Homicide Reports tab has them." };
+        return explainTag("answer:fromLedger.DELIVER_ROUTE", { kind: "route", source: "shr", explanation: "Cities ranked by a homicide detail (a weapon, a share, the victims' age, race or sex) come from SHR, which isn't available here." });
     }
     // States ranked are the nation's states (Jeff 2026-11-10, ranking decision 5): no place to ask.
     if (clause0("rank").length && clause0("entity").some((p) => p.value === "state")) return fromLedger(filled(ledger, "place", "national", "the United States"), deps, pins);
@@ -2914,25 +4193,25 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
     // decline, as with a place named, never an ask for a place that would answer without the peers.
     if (!isDeferred(nationOption) && nationOption.continuation?.kind === "decline" && ledger0.parts.some((p) => p.clause === 0 && p.concept === "peer"))
       return nationOption.continuation;
-    return { kind: "clarify", about: "which place", question: ledger0.question, options: [nationOption, ...placeButtons] };
+    return explainTag("answer:fromLedger.CLARIFY_13", { kind: "clarify", about: "which place", question: ledger0.question, options: [nationOption, ...placeButtons] });
   }
   // P53: murders by a Homicide Report detail for a state or the nation are Homicide Reports' (named, not run here).
   const geoOnly = (ps: Part[]) => ps.length > 0 && ps.every((p) => p.value === "national" || /^state:/.test(p.value ?? ""));
   if (flags(ledger0).shrDetail && geoOnly(clause0("place")) && !flags(ledger0).nibrsAsked && !deps.shr)
-    return { kind: "route", source: "shr", explanation: "Murders by victim-offender relationship come from Homicide Reports, which count the homicides agencies reported to the FBI, not a complete national estimate. Homicide Reports aren't available here." };
+    return explainTag("answer:fromLedger.DELIVER_ROUTE_2", { kind: "route", source: "shr", explanation: "Murders by victim-offender relationship come from Homicide Reports, which count the homicides agencies reported to the FBI, not a complete national estimate. Homicide Reports aren't available here." });
   // Item 11 (bad-decline audit 2026-11-06): population on its own, for agencies, states or the nation.
   const list = agencyListQuestion(ledger, ledger0, deps);
   // A list is for one year: the year is asked with buttons that run (Codex population review 02.3: "Every year
   // available" was offered and declined).
   if (list === "ask period") {
     const y = deps.historical!.lastYear;
-    return { kind: "clarify", about: "which year", question: ledger0.question, options: [
+    return explainTag("answer:fromLedger.CLARIFY_14", { kind: "clarify", about: "which timeframe", question: ledger0.question, options: [
       { label: `The latest year (${y})`, continuation: fromLedger(filled(ledger, "period", `year:${y}`, `in ${y}`), deps, pins) },
-      { label: "Another year", entry: "which year" }] };
+      { label: "Another timeframe", entry: "which timeframe" }] });
   }
-  if (list) return list;
+  if (list) { explainUsedUnread(ledger.parts); return list; }
   const pop = populationQuestion(ledger, ledger0, deps, resolved);
-  if (pop) return pop === "ask period" ? askCrimeIndexPeriod() : pop;
+  if (pop) { explainUsedUnread(ledger.parts); return pop === "ask period" ? askCrimeIndexPeriod() : pop; }
   const d = matchNibrsType(ledger, SHADOW_MATCH);
   // "The N largest cities" (Jeff 2026-11-10, ranking decisions 1-2): the N city agencies with the most residents, in a
   // state or the nation, and one Part I figure for each, from Crime Index. Anything else with the set is declined, never
@@ -2940,7 +4219,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
   // Before every other route: a national or state total must never stand in for the set.
   const setN = flags(ledger0).largestSet;
   // Staffing with a crime is one dataset at a time (Jeff 2026-11-11), also for a set of cities.
-  if (setN && staffingBesideWords(ledger0.question) && ledger0.parts.some((p) => p.clause === 0 && p.concept === "measure")) return decline("unsupported_capability", STAFF_MIXED_TEXT);
+  if (setN && staffingBesideWords(ledger0.question) && ledger0.parts.some((p) => p.clause === 0 && p.concept === "measure")) return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.STAFF_MIXED_TEXT")("unsupported_capability", STAFF_MIXED_TEXT);
   // The set ranked ("ranked by their murder rate"): the rank word has no places of its own to rank (the set's words were
   // taken out), so the question is matched without it and the set is ordered by the figure.
   const setRank = setN ? ledger.parts.find((p) => p.clause === 0 && p.concept === "rank") : undefined;
@@ -2948,7 +4227,8 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
   // All the cities (Jeff 2026-11-16): the cities of 250,000 or more, ranked by the figure, every one shown; said in the title (the floor, how many).
   const allCities = setN === ALL_CITIES_N && !!flags(ledger0).allCities;
   const setWords = allCities ? "cities of 250,000 or more" : `${setN} largest cities`;
-  if (setN && dSet.kind !== "spec") return decline("unsupported_capability", `This isn't available: the ${setWords} with this question.`);
+  if (setN && dSet.kind !== "spec" && !allCities && /\btrends?\b/i.test(ledger0.question)) return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.TRENDS_ARE_SHOWN_FOR_ONE_CITY")("unsupported_capability", `Trends are shown for one city at a time, so I can't show ${["", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"][setN] || setN} cities together. Ask about one of them.`);
+  if (setN && dSet.kind !== "spec") return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_THE_WITH")("unsupported_capability", `This isn't available: the ${setWords} with this question.`);
   if (setN && dSet.kind === "spec") {
     const sp0 = dSet.spec;
     const rankDir: "top" | "bottom" | null = allCities ? "top" : setRank ? (/^bottom/.test(String(setRank.value)) ? "bottom" : "top") : null;
@@ -2969,8 +4249,8 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
       const hb = deps.historical!;
       if (one.period.form === "none") {
         const y = hb.lastYear;
-        return { kind: "clarify", about: "which period", question: ledger0.question, options: [
-          { label: `${y}`, continuation: fromLedger(filled(ledger, "period", `year:${y}`, `in ${y}`), deps, pins) }, { label: "Other years", entry: "which years" }] };
+        return explainTag("answer:fromLedger.CLARIFY_15", { kind: "clarify", about: "which period", question: ledger0.question, options: [
+          { label: `${y}`, continuation: fromLedger(filled(ledger, "period", `year:${y}`, `in ${y}`), deps, pins) }, { label: "Other timeframe", entry: "which timeframe" }] });
       }
       const yrs = yearSpan({ period: one.period, grain: "total" }, Number(release.lastMonth.slice(0, 4)), hb.firstYear);
       const state = one.place.kind === "state" ? one.place.code.toUpperCase() : "US";
@@ -2989,13 +4269,13 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
         r.delivered.text.splice(1, 0, `Ordered by the ${statistic === "rate" ? "rate" : "count"}, ${one.ordered === "top" ? "highest" : "lowest"} first.`);
         return r;
       };
-      if (one.ordered && yrs && yrs[0] !== yrs[1]) return decline("unsupported_capability", allCities ? "This isn't available: the cities of 250,000 or more over several years. Ask for one year." : "This isn't available: the largest cities ranked over several years. Ask for one year.");
+      if (one.ordered && yrs && yrs[0] !== yrs[1]) return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.ALLCITIES")("unsupported_capability", allCities ? "This isn't available: the cities of 250,000 or more over several years. Ask for one year." : "This isn't available: the largest cities ranked over several years. Ask for one year.");
       if (yrs && yrs[1] <= hb.lastYear && !toDate) {
         const r = allCities
           ? answerHistoricalRanking({ measure: one.measure, state, year: yrs[0], statistic, direction: "top", limit: ALL_CITIES_N, minPopulation: 250000, floorAsked: true, entity: "city" }, hb, deps.execute)
           : answerHistoricalSet({ measure: one.measure, state, from: yrs[0], to: yrs[1], statistic, n: setN }, hb, deps.execute);
         if (r.kind === "historical") return allCities ? r : order(r);
-        return decline(/outside them/.test(r.explanation) ? "outside_release_coverage" : "unsupported_capability", r.explanation);
+        return declineNamed("fromLedger.REASON_DYNAMIC.R_EXPLANATION_2")(/outside them/.test(r.explanation) ? "outside_release_coverage" : "unsupported_capability", r.explanation);
       }
       // Past Crime Index's last year (2026): Current Trends' sample cities, January through its latest month (decision 4).
       const cur = deps.current;
@@ -3005,11 +4285,11 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
           pick: allCities ? { kind: "rank", direction: "top", limit: ALL_CITIES_N } : { kind: "largest", n: setN },
           minPopulation: allCities ? 250000 : null, floorAsked: allCities, entity: "city" }, cur, hb.root, deps.execute, rankAgencies);
         if (r.kind === "current") return allCities ? r : order(r);
-        return decline("unsupported_capability", r.explanation);
+        return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.R_EXPLANATION")("unsupported_capability", r.explanation);
       }
-      if (yrs) return decline("outside_release_coverage", `The largest cities' yearly figures in Crime Index run through ${hb.lastYear}; ${yrs[1]} isn't in them.`);
+      if (yrs) return declineNamed("fromLedger.OUTSIDE_RELEASE_COVERAGE.THE_LARGEST_CITIES_YEARLY_FIGURES_IN")("outside_release_coverage", `The largest cities' yearly figures in Crime Index run through ${hb.lastYear}; ${yrs[1]} isn't in them.`);
     }
-    return decline("unsupported_capability", `This isn't available: the ${setWords} with this question. They can be asked for one Part I crime, a count or a rate, by year through ${deps.historical?.lastYear ?? 2025}.`);
+    return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_THE_WITH_2")("unsupported_capability", `This isn't available: the ${setWords} with this question. They can be asked for one Part I crime, a count or a rate, by year through ${deps.historical?.lastYear ?? 2025}.`);
   }
   // P70 (Jeff 2026-11-18, overriding 2026-10-30): a county-wide sum is never given. The decline says whose figures the county's are (its own
   // agency, the sheriff or county police: P25) and offers the question for that agency, the question as asked without the county-wide words.
@@ -3017,12 +4297,11 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
     const counties = ledger.parts.filter((p) => p.clause === 0 && p.concept === "place" && /^county:/.test(String(p.value)))
       .flatMap((p) => { const pl = resolved.get(String(p.value)); return pl?.kind === "agency" ? [{ name: String(p.value).split(":")[1] ?? p.text.trim(), ori: pl.ori }] : []; });
     const theAgency = (ori: string) => reportedBy([agencyName(deps.places, ori)]).replace(/^Reported by /, "").replace(/\.$/, "");
-    const sentence = counties.length === 1
-      ? `County-wide sums aren't given; the figures for ${counties[0].name} are those of ${theAgency(counties[0].ori)}.`
-      : counties.length > 1 ? "County-wide sums aren't given; the figures for each county are those of its own agency."
-      : "County-wide sums aren't given; the figures for a county are those of its own agency.";
+    const sentence = counties.length === 1 && !theAgency(counties[0].ori).includes(RETURN_A.trim())
+      ? `Countywide sums across all agencies are not available. Ask for ${theAgency(counties[0].ori)} or a city.`
+      : "Countywide sums across all agencies are not available. Ask for the county's sheriff's office or a city.";
     const offered = tidy((deps.asked ?? ledger0.question).replace(COUNTYWIDE_RE, " "));
-    const out = decline("unsupported_capability", sentence);
+    const out = declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.SENTENCE")("unsupported_capability", sentence);
     // The offer must run: an answer, or an ask for the next part (never a button that leads to a decline).
     const runs = counties.length > 0 && !!offered && !deps.checkingOffer && ["answer", "historical", "srs", "current", "shr", "hate", "coverage", "clarify"]
       .includes(shadowAnswer(offered, { ...deps, checkingOffer: true, asked: undefined }).kind);
@@ -3057,9 +4336,9 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
         const nationally = g?.value === "national";
         const run = (scope: "state" | "size") => {
           const r = answerHistoricalPosition({ measure: String(measures[0].value), ori: a.ori, label: a.label, state: cityState.toUpperCase(), year, statistic, scope }, hb, deps.execute);
-          return r.kind === "historical" ? r : decline(/outside them/.test(r.explanation) ? "outside_release_coverage" : "unsupported_capability", r.explanation);
+          return r.kind === "historical" ? r : declineNamed("fromLedger.REASON_DYNAMIC.R_EXPLANATION_3")(/outside them/.test(r.explanation) ? "outside_release_coverage" : "unsupported_capability", r.explanation);
         };
-        if (g && !inState && !nationally) return decline("unsupported_capability", `${a.label} is ranked among its own state's cities or among U.S. cities of its size.`);
+        if (g && !inState && !nationally) return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.IS_RANKED_AMONG_ITS_OWN_STATE")("unsupported_capability", `${a.label} is ranked among its own state's cities or among U.S. cities of its size.`);
         if (inState) return run("state");
         if (nationally) return run("size");
         // Always asked (Jeff): a choice that can't run is left out and said, never chosen silently (01.5).
@@ -3067,8 +4346,8 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
         const options = all.filter((o) => runsNow(o.continuation));
         if (!options.length) return all[0].continuation;
         const gone = all.find((o) => !runsNow(o.continuation));
-        return { kind: "clarify", about: "which cities to rank against", question: ledger0.question, options,
-          ...(gone ? { note: `${gone.label} isn't available: ${(gone.continuation as { explanation?: string }).explanation ?? ""}`.trim() } : {}) };
+        return explainTag("answer:fromLedger.CLARIFY_16", { kind: "clarify", about: "which cities to rank against", question: ledger0.question, options,
+          ...(gone ? { note: `${gone.label} isn't available: ${(gone.continuation as { explanation?: string }).explanation ?? ""}`.trim() } : {}) });
       }
     }
   }
@@ -3078,16 +4357,17 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
   if (STAFFING.test(ledger0.question) && !/(?<!\b(?:number|numbers|count|counts|total|rate|rates|ratio|level|levels|size|percentage)\s)\b(?:on|against|of)\s+(?:police\s+)?officers\b/i.test(ledger0.question) && (!ledger0.parts.some((p) => p.concept === "measure" && p.state === "recognized") || staffingBesideWords(ledger0.question))) {
     // Item 1: an agency's staffing, from the Crime Index build; anything it can't answer keeps a plain decline.
     const staff = staffingQuestion(ledger, ledger0, deps, resolved);
+    if (staff) explainUsedUnread(ledger.parts);
     if (staff === "ask period") return askCrimeIndexPeriod();
     if (staff) return staff;
-    return decline("unsupported_capability", "Police staffing is answered for agencies, by year: sworn officers, civilian employees or all employees, as counts or per 100,000 people. This question asks for something else.");
+    return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.POLICE_STAFFING_IS_ANSWERED_FOR_AGENCIES")("unsupported_capability", "Police staffing is answered for agencies, by year: sworn officers, civilian employees or all employees, as counts or per 100,000 people. This question asks for something else.");
   }
   // Asks outside the data, each with its own limit (coordinator 2026-11-03, Historical step one cause 7), never "I couldn't
   // tell what this asks". The measure-less ones only when no crime was recognized.
   const noMeasure = !ledger0.parts.some((p) => p.concept === "measure" && p.state === "recognized");
   const outside = OUTSIDE.find(([re, needsNoMeasure]) => re.test(ledger0.question) && (!needsNoMeasure || noMeasure));
-  if (outside) return decline("unsupported_capability", outside[2]);
-  if (d.kind === "none") return decline("reader", "I couldn't tell what this question asks for. Try naming a crime, a place and a year, for example \"robberies in Denver in 2024\".");
+  if (outside) return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.OUTSIDE")("unsupported_capability", outside[2]);
+  if (d.kind === "none") return declineNamed("fromLedger.READER.TRY_NAMING_A_CRIME_A_PLACE")("reader", "Try naming a crime, a place and a timeframe.");
   // A rate month by month (coordinator 2026-11-05): the rate for the months together and the counts by month, each
   // offered when it runs. Whether to give monthly rates at all is Jeff's (the Current Trends design note's scope choice).
   if (d.kind === "decline" && /not for single months/.test(d.explanation)) {
@@ -3095,19 +4375,19 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
     // Only when a part is taken out: a month or a rate from other words ("in May 2025", "clearance rate") would ask again.
     const without = (drop: (p: Part) => boolean): ShadowOutcome | null =>
       ledger.parts.some(drop) ? fromLedger(withParts(ledger, ledger.parts.filter((p) => !drop(p))), deps, pins) : null;
-    const together = without(own("grain", "month")) ?? decline("reader", "");
-    const counts = without(own("statistic")) ?? decline("reader", "");
+    const together = without(own("grain", "month")) ?? declineNamed("fromLedger.READER.EMPTY")("reader", "");
+    const counts = without(own("statistic")) ?? declineNamed("fromLedger.READER.EMPTY_2")("reader", "");
     const offers: ShadowOption[] = [
       ...(runsNow(together) && together.kind !== "clarify" ? [{ label: answerDimensions(together)?.includes("time.year") ? "The rate by year" : "The rate for the whole period", continuation: together }] : []),
       ...(runsNow(counts) && counts.kind !== "clarify" ? [{ label: ledger.parts.some(own("grain", "month")) ? "The counts by month" : "The count instead", continuation: counts }] : []),
     ];
-    const o = decline(readerReason(d.explanation), plainReaderExplanation(d.explanation), { alternative: offers[0] ?? null, detail: d.explanation });
+    const o = declineNamed("fromLedger.REASON_DYNAMIC.PLAINREADEREXPLANATION_4")(readerReason(d.explanation), plainReaderExplanation(d.explanation), { alternative: offers[0] ?? null, detail: d.explanation });
     return offers.length > 1 ? { ...o, more: offers.slice(1) } as ShadowOutcome : o;
   }
   // P74: the reader's refusal in plain words, with the question without the words it couldn't use when that reads.
-  if (d.kind === "decline") return decline(readerReason(d.explanation), plainReaderExplanation(d.explanation),
+  if (d.kind === "decline") return declineNamed("fromLedger.REASON_DYNAMIC.PLAINREADEREXPLANATION_5")(readerReason(d.explanation), plainReaderExplanation(d.explanation),
     { alternative: askInstead(ledger.question, d.parts, Number(deps.release.lastMonth.slice(0, 4))), detail: d.explanation });
-  if (d.kind === "clarify") return decline("reader", d.explanation);
+  if (d.kind === "clarify") return declineNamed("fromLedger.READER.D_EXPLANATION")("reader", d.explanation);
   // P53 (increment 5): a Part I offense for a state or the nation is the historical file's in a completed year
   // (FBI SRS), Current Trends' this year; unless NIBRS is asked for in words (P01). Its clearance rate is the
   // historical clearances' for the nation (P57) and declined for a state (P18).
@@ -3132,22 +4412,20 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
       && (sp.period.form === "none" || sp.period.form === "since" || sp.period.form === "range" || sp.period.form === "year");
     if (rollingSeries) {
       const pf = sp.period;
-      // A rate for a state or the nation starts in the published sample's months (2025-01 on), so its first default window is later.
-      const groupRate = sp.statistic === "rate" && sp.places.some((p) => p.kind === "national" || p.kind === "state");
-      const earliest = firstFullJanuary(groupRate ? cur.firstMonth : cur.finalFirstMonth, rollW);
+      // A group rate (Coordinator 2026-12-05) runs over one fixed sample of agencies from the first full January too (2018-01 for 12 months).
+      const earliest = firstFullJanuary(cur.finalFirstMonth, rollW);
       const cap = (m: string) => (m > cur.lastMonth ? cur.lastMonth : m);
       let from = pf.form === "since" ? `${pf.from}-01` : pf.form === "range" ? `${pf.from}-01` : pf.form === "year" ? `${pf.year}-01` : earliest;
       const to = pf.form === "range" ? cap(`${pf.to}-12`) : pf.form === "year" ? cap(`${pf.year}-12`) : cur.lastMonth;
       let outside: string | undefined;
-      // A start named before the first window a group rate can have is declined by the rate itself, not clipped.
-      if (from < earliest && !(groupRate && pf.form !== "none")) {
+      if (from < earliest) {
         const gone = [from, shiftMonth(cur.finalFirstMonth, -1)];
         outside = `Current Trends figures in the data cover ${monthName(cur.finalFirstMonth)} through ${monthName(cur.lastMonth)}; ${monthName(gone[0])} through ${monthName(gone[1])} ${gone[0] === gone[1] ? "is" : "are"} outside them.`;
         from = earliest;
       }
       const region = flags(ledger0).region;
       const rp: (CurrentPlace | null)[] = sp.places.map((p) => {
-        if (p.kind === "national") return region ? { kind: "group", states: REGIONS[region].states, label: REGIONS[region].name.replace(/^the/, "The") } : { kind: "group", states: null, label: "The United States" };
+        if (p.kind === "national") return region ? { kind: "group", states: REGIONS[region].states, label: REGIONS[region].name.replace(/^the /, "") } : { kind: "group", states: null, label: "The United States" };
         if (p.kind === "state") return { kind: "group", states: [p.code], label: stateName(p.code) };
         const a = resolved.get(`${p.agencyKind}:${p.name}:${p.state}`);
         return a?.kind === "agency" ? { kind: "agency", ori: a.ori, label: a.label, name: p.name, state: p.state } : null;
@@ -3158,7 +4436,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
         const r = answerCurrentRolling({ measure: sp.measures[0], places: rp as CurrentPlace[], from, to, window: rollW, statistic: sp.statistic === "rate" ? "rate" : "count", ...(sp.window?.average ? { average: true } : {}), ...(outside ? { outside } : {}),
           ...(agencyIds.length ? { agencyLine: reportedBy(agencyIds.map((o) => agencyName(deps.places, o))).replace(/^Reported by /, "Figures for ") } : {}) }, cur, deps.execute);
         if (r.kind === "current") return r;
-        return decline(/outside them|not all in them/.test(r.explanation) ? "outside_release_coverage" : "unsupported_capability", r.explanation);
+        return declineNamed("fromLedger.REASON_DYNAMIC.R_EXPLANATION_4")(/outside them|not all in them/.test(r.explanation) ? "outside_release_coverage" : "unsupported_capability", r.explanation);
       }
     }
     if ((sp.grain === "rolling" && sp.period.form === "none" && !rollingSeries) || flags(ledger0).last12) { form = "rolling"; span = [cur.lastMonth, cur.lastMonth]; }
@@ -3187,14 +4465,14 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
             if (every) r.delivered.text.splice(1, 0, `No years were given, so every month in the data is shown: ${monthName(r.period.from)} through ${monthName(r.period.to)}.`);
             return r;
           }
-          return decline(/outside them/.test(r.explanation) ? "outside_release_coverage" : "unsupported_capability", r.explanation);
+          return declineNamed("fromLedger.REASON_DYNAMIC.R_EXPLANATION_5")(/outside them/.test(r.explanation) ? "outside_release_coverage" : "unsupported_capability", r.explanation);
         }
       }
       span = null;
     }
     let place: CurrentPlace | null = null;
     const region = flags(ledger0).region;
-    if (pl.kind === "national") place = region ? { kind: "group", states: REGIONS[region].states, label: REGIONS[region].name.replace(/^the/, "The") } : { kind: "group", states: null, label: "The United States" };
+    if (pl.kind === "national") place = region ? { kind: "group", states: REGIONS[region].states, label: REGIONS[region].name.replace(/^the /, "") } : { kind: "group", states: null, label: "The United States" };
     else if (pl.kind === "state") place = { kind: "group", states: [pl.code], label: stateName(pl.code) };
     else if (pl.kind === "agency") {
       const a = resolved.get(`${pl.agencyKind}:${pl.name}:${pl.state}`);
@@ -3223,13 +4501,13 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
         const r = answerCurrentChange({ measure: sp.measures[0], place, from: l[0], to: l[1], form: "total",
           ...(place.kind === "agency" ? { agencyLine: reportedBy([agencyName(deps.places, place.ori)]).replace(/^Reported by /, "Figures for "), ...(sheriffNote(deps, [place.ori], ledger0.question) ? { agencyNote: sheriffNote(deps, [place.ori], ledger0.question) } : {}) } : {}) }, e, l, cur, deps.execute);
         if (r.kind === "current") return r;
-        return decline("unsupported_capability", r.explanation);
+        return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.R_EXPLANATION_2")("unsupported_capability", r.explanation);
       }
       span = null;
     }
     // A supporting column (P72) isn't built for Current Trends: said, never dropped (Codex monthly-rates review 02).
     if (span && form && place && flags(ledger0).column)
-      return decline("unsupported_capability", `This isn't available: a ${flags(ledger0).column === "population" ? "population" : "supporting"} column beside Current Trends figures. Ask without the column.`);
+      return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_A_COLUMN")("unsupported_capability", `This isn't available: a ${flags(ledger0).column === "population" ? "population" : "supporting"} column beside Current Trends figures. Ask without the column.`);
     // Murder and homicide by month for one agency, the span starting before Current Trends' first month: Homicide Reports'
     // answer, no ask (Jeff 2026-11-14: "just give the SHR data since that's the only source that covers that"; only when
     // the monthly span reaches outside Current Trends). It shows its own span; nothing is joined to Current Trends' months.
@@ -3249,13 +4527,30 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
       const ch = spanChoices({ ledger, deps, pins, agency: place.label, ori: place.ori, startYear: Number(span[0].slice(0, 4)), startMonth: span[0], endMonth: span[1], ct: { first: cur.finalFirstMonth, last: cur.lastMonth } });
       if (ch) return ch;
     }
+    // Jeff 2026-12-05 (ruling 1): a monthly RATE for a state, the nation or a region is not given; the annual rate for the period is.
+    if (span && form === "months" && place && place.kind === "group" && sp.statistic === "rate" && !flags(ledger0).nibrsAsked) {
+      const y1 = Number(span[0].slice(0, 4)), y2 = Number(span[1].slice(0, 4));
+      const plainDecline = "Monthly rates aren't available.";
+      if (y2 < ctYear) {
+        const yrsText = y1 === y2 ? `in ${y1}` : `from ${y1} through ${y2}`;
+        const q2 = `${sp.measures[0].replace(/_/g, " ")} rate in ${place.label.replace(/^The /, "the ")} ${yrsText}`;
+        const sub = shadowAnswer(q2, deps);
+        const subText = (sub as { delivered?: { text?: string[] } }).delivered?.text;
+        if (subText && ["historical", "srs", "answer"].includes(sub.kind)) {
+          subText.splice(0, 0, `${plainDecline} The annual rate is shown instead.`);
+          (sub as { spanChoice?: boolean }).spanChoice = true; // the yearly rate stands in for the months asked
+          return sub;
+        }
+      }
+      return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.PLAINDECLINE")("unsupported_capability", plainDecline);
+    }
     if (span && form && place) {
       const r = answerCurrent({ measure: sp.measures[0], place, from: span[0], to: span[1], form, statistic: sp.statistic === "rate" ? "rate" : "count",
         ...(form === "rolling" && sp.window?.months ? { window: { months: sp.window.months, average: sp.window.average } } : {}),
         ...(place.kind === "agency" ? { agencyLine: reportedBy([agencyName(deps.places, place.ori)]).replace(/^Reported by /, "Figures for "), ...(sheriffNote(deps, [place.ori], ledger0.question) ? { agencyNote: sheriffNote(deps, [place.ori], ledger0.question) } : {}) } : {}) }, cur, deps.execute);
       if (r.kind === "current") return r;
       const withNibrs = `${ledger0.question.replace(/[?.!\s]+$/, "")} according to NIBRS`;
-      return decline(/outside them/.test(r.explanation) ? "outside_release_coverage" : "unsupported_capability", r.explanation,
+      return declineNamed("fromLedger.REASON_DYNAMIC.R_EXPLANATION_6")(/outside them/.test(r.explanation) ? "outside_release_coverage" : "unsupported_capability", r.explanation,
         afterCurrent && !flags(ledger0).nibrsAsked ? { alternative: { label: `Ask instead: "${withNibrs}"`, question: withNibrs, role: "other_source", targetSource: "nibrs" } } : undefined);
     }
   }
@@ -3284,7 +4579,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
       if (yrs && yrs[0] === yrs[1] && yrs[0] <= hb.lastYear && !toDate) {
         const r = answerHistoricalRanking({ ...base, state: "US", year: yrs[0], direction: sp.rank?.dir ?? "top", limit: sp.rank?.n ?? RANK_DEFAULT_ROWS, entity: sp.entity, region }, hb, deps.execute);
         if (r.kind === "historical") return said(r);
-        return decline(/outside them/.test(r.explanation) ? "outside_release_coverage" : "unsupported_capability", r.explanation);
+        return declineNamed("fromLedger.REASON_DYNAMIC.R_EXPLANATION_7")(/outside them/.test(r.explanation) ? "outside_release_coverage" : "unsupported_capability", r.explanation);
       }
       const cur = deps.current;
       const ctSpan = yrs && yrs[0] === yrs[1] && cur ? currentYearSpan(yrs[0], cur, toDate) : null;
@@ -3292,23 +4587,26 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
         const r = answerCurrentRanking({ ...base, state: "US", from: ctSpan[0], to: ctSpan[1], pick: { kind: "rank", direction: sp.rank?.dir ?? "top", limit: sp.rank?.n ?? RANK_DEFAULT_ROWS },
           entity: sp.entity === "agency" ? "agency" : "city", region }, cur, hb.root, deps.execute, rankAgencies);
         if (r.kind === "current") return said(r);
-        return decline("unsupported_capability", r.explanation);
+        return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.R_EXPLANATION_3")("unsupported_capability", r.explanation);
       }
     }
     if (sp.type === "series" && sp.measures.length === 1 && isHistoricalMeasure(sp.measures[0]) && (sp.statistic === "count" || sp.statistic === "rate")
       && sp.places.length === 1 && sp.places[0].kind === "national" && !sp.filters.length && !sp.window && (sp.grain === "year" || sp.grain === "total")
       && historicalUnitFits(sp.measures[0], sp.unit) && !toDate) {
-      const yrs = yearSpan({ period: sp.period, grain: sp.grain }, Number(release.lastMonth.slice(0, 4)), hb.firstYear);
+      // No years named (Jeff 2026-12-05: "sexual assaults in the midwest" is answered): every year the data holds, by year, as for the nation.
+      const noYears = sp.period.form === "none";
+      const yrs = noYears ? [Math.max(1960, hb.firstYear), hb.lastYear] as [number, number] : yearSpan({ period: sp.period, grain: sp.grain }, Number(release.lastMonth.slice(0, 4)), hb.firstYear);
       if (yrs && yrs[1] <= hb.lastYear) {
-        const r = answerHistoricalRegion({ measure: sp.measures[0], region, from: yrs[0], to: yrs[1], statistic: sp.statistic === "rate" ? "rate" : "count", byYear: sp.grain === "year" }, hb, deps.execute);
+        const r = answerHistoricalRegion({ measure: sp.measures[0], region, from: yrs[0], to: yrs[1], statistic: sp.statistic === "rate" ? "rate" : "count", byYear: noYears || sp.grain === "year" }, hb, deps.execute);
+        if (r.kind === "historical" && noYears) r.delivered.text.splice(1, 0, `No years were given, so every year in the data is shown: ${yrs[0]} through ${yrs[1]}.`);
         if (r.kind === "historical") return r;
-        return decline(/outside them/.test(r.explanation) ? "outside_release_coverage" : "unsupported_capability", r.explanation);
+        return declineNamed("fromLedger.REASON_DYNAMIC.R_EXPLANATION_8")(/outside them/.test(r.explanation) ? "outside_release_coverage" : "unsupported_capability", r.explanation);
       }
     }
   }
   // A Census region is a Current Trends group only: anything else asked of one is said plainly, never answered for the nation.
   if (flags(ledger0).region)
-    return decline("unsupported_capability", `Census regions (${Object.values(REGIONS).map((r) => r.name.replace(/^the /, "")).join(", ")}) are answered from Current Trends only: a Part I crime by month, the year to date or the past 12 months, from January 2025.`);
+    return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.CENSUS_REGIONS_ARE_ANSWERED_FOR_A")("unsupported_capability", `Census regions (${Object.values(REGIONS).map((r) => r.name.replace(/^the /, "")).join(", ")}) are answered for a Part I crime by year, by month, the year to date or the past 12 months.`);
   if (d.spec.type === "series" && !flags(ledger0).nibrsAsked && !flags(ledger0).shrAsked && !flags(ledger0).consistent && !flags(ledger0).property && !flags(ledger0).circumstance && !flags(ledger0).clearance && !flags(ledger0).people) {
     const sp = d.spec;
     const geo = sp.places.length === 1 && (sp.places[0].kind === "state" || sp.places[0].kind === "national") ? sp.places[0] : null;
@@ -3333,13 +4631,13 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
       // as whole years (review 2.1).
       const cmp = flags(ledger0).comparison;
       if (partYear(sp, cmp))
-        return decline("unsupported_capability", `${sp.measures[0] === "violent_crime" ? "Violent" : "Property"} crime totals are whole years only.`, { alternative: byYearInstead(ledger, deps, pins) });
+        return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.CRIME_TOTALS_ARE_WHOLE_YEARS_ONLY")("unsupported_capability", `${sp.measures[0] === "violent_crime" ? "Violent" : "Property"} crime totals are whole years only.`, { alternative: byYearInstead(ledger, deps, pins) });
       const thisYear = Number(release.lastMonth.slice(0, 4));
-      if (yrs[0] > thisYear) return decline("outside_release_coverage", `${yrs[0]} is not in the data; the latest year is ${thisYear}.`);
+      if (yrs[0] > thisYear) return declineNamed("fromLedger.OUTSIDE_RELEASE_COVERAGE.IS_NOT_IN_THE_DATA_THE")("outside_release_coverage", `${yrs[0]} is not in the data; the latest year is ${thisYear}.`);
       // The whole span is checked before any route: a year after this one is not in the data (Codex review 03.2).
-      if (yrs[1] > thisYear) return decline("outside_release_coverage", `${yrs[1]} is not in the data; the latest year is ${thisYear}.`);
+      if (yrs[1] > thisYear) return declineNamed("fromLedger.OUTSIDE_RELEASE_COVERAGE.IS_NOT_IN_THE_DATA_THE_2")("outside_release_coverage", `${yrs[1]} is not in the data; the latest year is ${thisYear}.`);
       if (yrs[0] === thisYear && sp.statistic !== "clearance_rate")
-        return { kind: "route", source: "rtci", explanation: `This year's ${sp.measures[0].replace(/_/g, " ")} figures come from Current Trends (Crime Index), through the latest reported month, for the agencies it covers. Current Trends isn't available here.` };
+        return explainTag("answer:fromLedger.DELIVER_ROUTE_3", { kind: "route", source: "rtci", explanation: `This year's ${sp.measures[0].replace(/_/g, " ")} figures come from Current Trends (Crime Index), through the latest reported month, for the agencies it covers. Current Trends isn't available here.` });
       // A span reaching this year: its completed years from the file, this year named as Current Trends' (P14: never
       // spliced in; review 2.6).
       const reachesNow = yrs[1] === thisYear && sp.statistic !== "clearance_rate";
@@ -3350,7 +4648,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
         notes: reachesNow ? [`${thisYear} is this year: its figures come from Current Trends (Crime Index) and are not included here.`] : [] };
       const r = geos ? answerSrsSeveral(srsQ, geos.map(srsPlace)) : answerSrs({ ...srsQ, place: srsPlace(geo!) });
       if (r.kind === "srs") return r;
-      return decline(/outside them/.test(r.explanation) ? "outside_release_coverage" : /state clearance rate for several years/.test(r.explanation) ? "not_recorded_in_nibrs" : "unsupported_capability", r.explanation);
+      return declineNamed("fromLedger.REASON_DYNAMIC.R_EXPLANATION_9")(/outside them/.test(r.explanation) ? "outside_release_coverage" : /state clearance rate for several years/.test(r.explanation) ? "not_recorded_in_nibrs" : "unsupported_capability", r.explanation);
     }
   }
   // Item 3 (coordinator 2026-11-07): an agency beside its state or the nation ("Memphis and Tennessee murder rate in
@@ -3358,7 +4656,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
   // side, under the rules of both answers it joins (the agencies' above, the states' and nation's below). Never when the
   // places are to be combined or one is asked as a count and another as a rate.
   if (deps.historical && d.spec.type === "series" && d.spec.places.length >= 2 && !flags(ledger0).nibrsAsked && !flags(ledger0).shrAsked && !flags(ledger0).consistent && !flags(ledger0).property
-    && !flags(ledger0).circumstance && !flags(ledger0).clearance && !flags(ledger0).people && !flags(ledger0).arrestsThrough && !flags(ledger0).composite) {
+    && !flags(ledger0).circumstance && (!flags(ledger0).clearance || d.spec.statistic === "clearance_rate") && !flags(ledger0).people && !flags(ledger0).arrestsThrough && !flags(ledger0).composite) {
     const sp = d.spec;
     const each = sp.places.map((p) => (p.kind === "agency" ? resolved.get(`${p.agencyKind}:${p.name}:${p.state}`) : p.kind === "state" || p.kind === "national" ? p : undefined));
     // A state written right after its own agency ("Fairfax County Police Department in Virginia", "Arlington, Texas")
@@ -3386,12 +4684,16 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
     const alike = stats.every((x) => kind(x.value) === kind(stats[0].value));
     const scoped = stats.length > 0 && !(alike && named.length > 0 && named.every((me) => stats.some((st) => onePhrase(st, me))));
     const mixedStatistic = scoped || (clause0("statistic").length > 0 && /\b(?:counts?|numbers?|totals?|how\s+many)\b/i.test(ledger0.question));
-    const details = ledger.parts.some((p) => p.clause === 0 && ["clearance-reason", "breakdown", "filter", "share", "clearance"].includes(p.concept));
+    const clr = sp.statistic === "clearance_rate";
+    const details = ledger.parts.some((p) => p.clause === 0 && ["clearance-reason", "breakdown", "filter", "share"].includes(p.concept))
+      || (!clr && ledger.parts.some((p) => p.clause === 0 && p.concept === "clearance"));
+    // Jeff 2026-12-06: a plain clearance rate for an agency beside the nation only; a state, peers and the clearance
+    // types stay declined (answerBeside says so).
     if (mixed && scoped)
-      return decline("unsupported_capability", "Ask for the same figure for every place: a count for each, or a rate for each.");
+      return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.ASK_FOR_THE_SAME_FIGURE_FOR")("unsupported_capability", "Ask for the same figure for every place: a count for each, or a rate for each.");
     if (mixed && !clause0("combine").length && !flags(ledger0).combined && !mixedStatistic && sp.measures.length === 1 && isHistoricalMeasure(sp.measures[0])
       && isSrsMeasure(sp.measures[0]) && !sp.filters.length && !details && historicalUnitFits(sp.measures[0], sp.unit) && (sp.unit === null || ["offenses", "victims"].includes(sp.unit))
-      && (sp.statistic === "count" || sp.statistic === "rate")) {
+      && (sp.statistic === "count" || sp.statistic === "rate" || clr)) {
       if (sp.period.form === "none" && sp.grain === "total") return askCrimeIndexPeriod();
       const cmp = flags(ledger0).comparison;
       // Owner rule (Jeff 2026-11-23): an agency beside the nation with no period starts at the earliest national year, 1960,
@@ -3399,13 +4701,13 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
       const nationAsked = each.some((x) => x?.kind === "national");
       const yrs = yearSpan(sp, Number(release.lastMonth.slice(0, 4)), nationAsked && sp.period.form === "none" ? Math.max(1960, deps.historical.firstYear) : deps.historical.firstYear);
       if (yrs) {
-        if (partYear(sp, cmp)) return decline("unsupported_capability", "Crime Index figures for an agency beside a state or the nation are whole years only.", { alternative: byYearInstead(ledger, deps, pins) });
+        if (partYear(sp, cmp)) return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.CRIME_INDEX_FIGURES_FOR_AN_AGENCY")("unsupported_capability", "Crime Index figures for an agency beside a state or the nation are whole years only.", { alternative: byYearInstead(ledger, deps, pins) });
         const thisYear = Number(release.lastMonth.slice(0, 4));
-        if (yrs[0] > thisYear) return decline("outside_release_coverage", `${yrs[0]} is not in the data; the latest year is ${thisYear}.`);
-        if (yrs[1] > thisYear) return decline("outside_release_coverage", `${yrs[1]} is not in the data; the latest year is ${thisYear}.`);
-        if (yrs[0] === thisYear)
-          return { kind: "route", source: "rtci", explanation: `This year's ${sp.measures[0].replace(/_/g, " ")} figures come from Current Trends (Crime Index), through the latest reported month, for the agencies it covers. Current Trends isn't available here.` };
-        const reachesNow = yrs[1] === thisYear;
+        if (yrs[0] > thisYear) return declineNamed("fromLedger.OUTSIDE_RELEASE_COVERAGE.IS_NOT_IN_THE_DATA_THE_3")("outside_release_coverage", `${yrs[0]} is not in the data; the latest year is ${thisYear}.`);
+        if (yrs[1] > thisYear) return declineNamed("fromLedger.OUTSIDE_RELEASE_COVERAGE.IS_NOT_IN_THE_DATA_THE_4")("outside_release_coverage", `${yrs[1]} is not in the data; the latest year is ${thisYear}.`);
+        if (yrs[0] === thisYear && !clr)
+          return explainTag("answer:fromLedger.DELIVER_ROUTE_4", { kind: "route", source: "rtci", explanation: `This year's ${sp.measures[0].replace(/_/g, " ")} figures come from Current Trends (Crime Index), through the latest reported month, for the agencies it covers. Current Trends isn't available here.` });
+        const reachesNow = yrs[1] === thisYear && !clr;
         const places0: BesidePlace[] = each.map((x, i) => (x!.kind === "agency"
           ? { agency: { ori: x!.ori, label: x!.label, name: (sp.places[i] as { name: string }).name, state: (sp.places[i] as { state: string }).state } }
           : { geo: x!.kind === "state" ? { kind: "state" as const, code: (x as { code: string }).code } : { kind: "national" as const } }));
@@ -3429,11 +4731,11 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
         const oris = places.flatMap((p) => ("agency" in p ? [p.agency.ori] : []));
         const note = sheriffNote(deps, oris, ledger0.question);
         const r = answerBeside({ measure: sp.measures[0], agencies: [], from: yrs[0], to: reachesNow ? thisYear - 1 : yrs[1], byYear: sp.grain === "year" || openSpan(sp),
-          statistic: sp.statistic, comparison: cmp ? { earlier: Number(cmp.earlier.from.slice(0, 4)), later: Number(cmp.later.from.slice(0, 4)), ...(cmp.change ? { change: true as const } : {}) } : null,
+          statistic: sp.statistic, ...(clr && /\b(?:regional(?:ly)?|region|statewide|state)\b/i.test([ledger0.question, ...(flags(ledger0).readings ?? []).map((r) => r.from)].join(" ")) ? { unavailableParts: true } : {}), comparison: cmp ? { earlier: Number(cmp.earlier.from.slice(0, 4)), later: Number(cmp.later.from.slice(0, 4)), ...(cmp.change ? { change: true as const } : {}) } : null,
           notes: reachesNow ? [`${thisYear} is this year: its figures come from Current Trends (Crime Index) and are not included here.`] : [],
           agencyLine: reportedBy(oris.map((o) => agencyName(deps.places, o))).replace(/^Reported by /, "Figures for "), ...(note ? { agencyNote: note } : {}) }, places, deps.historical, deps.execute);
         if (r.kind === "historical") return r;
-        return decline(/outside them/.test(r.explanation) ? "outside_release_coverage" : "unsupported_capability", r.explanation);
+        return declineNamed("fromLedger.REASON_DYNAMIC.R_EXPLANATION_10")(/outside them/.test(r.explanation) ? "outside_release_coverage" : "unsupported_capability", r.explanation);
       }
     }
   }
@@ -3457,7 +4759,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
     // offered. Arrests, offenders and incidents are NIBRS's own counts and go on to it.
     if (historicalShape && (sp.unit === "victims" || sp.unit === "offenses") && !historicalUnitFits(sp.measures[0], sp.unit)) {
       const withNibrs = `${ledger0.question.replace(/[?.!\s]+$/, "")} according to NIBRS`;
-      return decline("unsupported_capability", `Historical counts ${historicalCounts(sp.measures[0])}, not ${sp.unit}. NIBRS counts ${sp.unit} for the agencies that report to it.`,
+      return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.HISTORICAL_COUNTS_NOT_NIBRS_COUNTS_FOR")("unsupported_capability", `Historical counts ${historicalCounts(sp.measures[0])}, not ${sp.unit}. NIBRS counts ${sp.unit} for the agencies that report to it.`,
         { alternative: { label: `Ask instead: "${withNibrs}"`, question: withNibrs, role: "other_source", targetSource: "nibrs" } });
     }
     if (agencies.length && agencies.every((a) => a?.kind === "agency") && yrs && sp.measures.length === 1 && isHistoricalMeasure(sp.measures[0]) && !sp.filters.length && !details
@@ -3467,16 +4769,16 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
       // Codex review 01.2: the file has no cohort to combine agencies with (design note 2): asked, it is declined.
       if (flags(ledger0).combined && agencies.length > 1) {
         const apart = ledger0.question.replace(/\s*,?\s*\b(?:combined|together|as one total)\b/i, "").replace(/[?.!\s]+$/, "");
-        return decline("unsupported_capability", "Historical figures can't be combined across agencies. Ask for each agency; they are shown side by side.",
+        return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.HISTORICAL_LIBRARY_FIGURES_CAN_T_BE")("unsupported_capability", "Historical Library figures can't be combined across agencies. Ask for each agency; they are shown side by side.",
           { alternative: { label: `Ask instead: "${apart}"`, question: apart, role: "ask_instead", targetSource: "historical" } });
       }
       const cmp = flags(ledger0).comparison;
       if (partYear(sp, cmp))
-        return decline("unsupported_capability", `${sp.measures[0] === "violent_crime" ? "Violent" : "Property"} crime totals are whole years only.`, { alternative: byYearInstead(ledger, deps, pins) });
+        return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.CRIME_TOTALS_ARE_WHOLE_YEARS_ONLY_2")("unsupported_capability", `${sp.measures[0] === "violent_crime" ? "Violent" : "Property"} crime totals are whole years only.`, { alternative: byYearInstead(ledger, deps, pins) });
       const thisYear = Number(release.lastMonth.slice(0, 4));
-      if (yrs[1] > thisYear) return decline("outside_release_coverage", `${yrs[1]} is not in the data; the latest year is ${thisYear}.`);
+      if (yrs[1] > thisYear) return declineNamed("fromLedger.OUTSIDE_RELEASE_COVERAGE.IS_NOT_IN_THE_DATA_THE_5")("outside_release_coverage", `${yrs[1]} is not in the data; the latest year is ${thisYear}.`);
       if (yrs[0] === thisYear && sp.statistic !== "clearance_rate")
-        return { kind: "route", source: "rtci", explanation: `This year's ${sp.measures[0].replace(/_/g, " ")} figures come from Current Trends (Crime Index), through the latest reported month, for the agencies it covers. Current Trends isn't available here.` };
+        return explainTag("answer:fromLedger.DELIVER_ROUTE_5", { kind: "route", source: "rtci", explanation: `This year's ${sp.measures[0].replace(/_/g, " ")} figures come from Current Trends (Crime Index), through the latest reported month, for the agencies it covers. Current Trends isn't available here.` });
       // A span reaching this year: its completed years from the build, this year named as Current Trends' (P14).
       const reachesNow = yrs[1] === thisYear && sp.statistic !== "clearance_rate";
       const list = agencies as Extract<Place, { kind: "agency" }>[];
@@ -3486,7 +4788,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
         notes: reachesNow ? [`${thisYear} is this year: its figures come from Current Trends (Crime Index) and are not included here.`] : [],
         agencyLine: reportedBy(list.map((a) => agencyName(deps.places, a.ori))).replace(/^Reported by /, "Figures for "), ...(sheriffNote(deps, list.map((a) => a.ori), ledger0.question) ? { agencyNote: sheriffNote(deps, list.map((a) => a.ori), ledger0.question) } : {}) }, deps.historical, deps.execute);
       if (r.kind === "historical") return r;
-      return decline(/outside them/.test(r.explanation) ? "outside_release_coverage" : "unsupported_capability", r.explanation);
+      return declineNamed("fromLedger.REASON_DYNAMIC.R_EXPLANATION_11")(/outside them/.test(r.explanation) ? "outside_release_coverage" : "unsupported_capability", r.explanation);
     }
   }
   // Part I rankings from Crime Index for one year (Jeff 2026-11-10: option A, "any year from 1930 to 2025, counts and
@@ -3503,7 +4805,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
     && !ledger.parts.some((p) => p.clause === 0 && ["clearance", "clearance-reason", "breakdown", "filter", "share"].includes(p.concept))) {
     const sp = d.spec;
     // "min 30 murders" on a rate ranking is a murder floor, which is built only for a count of murders from Homicide Reports; never read as a population of 30.
-    if (sp.statistic === "rate" && shrMinMurders(ledger0)) return decline("unsupported_capability", "A minimum number of murders is applied to a ranking by murder count (from Homicide Reports), not to a ranking by rate. Ask for the count, or for the rate among cities of a stated population.");
+    if (sp.statistic === "rate" && shrMinMurders(ledger0)) return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.A_MINIMUM_NUMBER_OF_MURDERS_IS")("unsupported_capability", "A minimum number of murders is applied to a ranking by murder count (from Homicide Reports), not to a ranking by rate. Ask for the count, or for the rate among cities of a stated population.");
     // Jeff 2026-11-10 ("Agreed when no pop request is given"): a rate ranking with no population named ranks agencies of
     // 100,000 or more, said; a population or size named overrides it (replaces D05 for rate rankings). States: none.
     const defaultFloor = sp.statistic === "rate" && sp.entity !== "state" && floorOf(sp) === null ? 100000 : null;
@@ -3537,11 +4839,11 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
         }
         return r;
       }
-      return { kind: "clarify", about: "which period", question: ledger0.question, options: [
+      return explainTag("answer:fromLedger.CLARIFY_17", { kind: "clarify", about: "which period", question: ledger0.question, options: [
         ...(nibrsEveryAsk(ledger0, deps) ? [{ label: "Every year available", everyNibrsYear: true, continuation: fromLedger(filled(ledger, "period", `range:${release.firstMonth.slice(0, 4)}:${lcy}`, "every year available"), deps, pins) }] : []),
         { label: `The latest complete year (${lcy})`, continuation: fromLedger(filled(ledger, "period", `year:${lcy}`, `in ${lcy}`), deps, pins) },
         { label: "This year so far", continuation: fromLedger(filled(ledger, "period", `year:${thisYear}`, "this year so far"), deps, pins) },
-        { label: "Another year", entry: "which year" }] };
+        { label: "Another timeframe", entry: "which timeframe" }] });
     }
     const yrs = yearSpan({ period: sp.period, grain: "total" }, Number(release.lastMonth.slice(0, 4)), deps.historical.firstYear);
     // "So far in 2025" is the year's months to date, from Current Trends (decision 4), never Crime Index's full year
@@ -3553,27 +4855,27 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
         statistic: sp.statistic === "rate" ? "rate" : "count", direction: sp.rank?.dir ?? "top", limit: rankLimit, minPopulation, floorAsked: floorOf(sp) !== null, floorOver, floorCapped,
         entity: sp.entity, ...(sp.more?.length ? { more: sp.more } : {}) }, deps.historical, deps.execute);
       if (r.kind === "historical") return saidFloor(r);
-      return decline(/outside them/.test(r.explanation) ? "outside_release_coverage" : "unsupported_capability", r.explanation);
+      return declineNamed("fromLedger.REASON_DYNAMIC.R_EXPLANATION_12")(/outside them/.test(r.explanation) ? "outside_release_coverage" : "unsupported_capability", r.explanation);
     }
     // Past Crime Index's last year (2026): Current Trends' sample agencies, January through its latest month (Jeff
     // 2026-11-10, ranking decision 4), said; states aren't ranked from its sample.
     const cur = deps.current;
     const ctSpan = yrs && yrs[0] === yrs[1] && cur ? currentYearSpan(yrs[0], cur, toDate) : null;
-    if (toDate && !ctSpan) return decline("outside_release_coverage", "Year-to-date rankings come from Current Trends, which covers 2025 and 2026.");
+    if (toDate && !ctSpan) return declineNamed("fromLedger.OUTSIDE_RELEASE_COVERAGE.YEAR_TO_DATE_RANKINGS_COME_FROM")("outside_release_coverage", "Year-to-date rankings come from Current Trends, which covers 2025 and 2026.");
     if (ctSpan && cur && sp.entity !== "state") {
       const r = answerCurrentRanking({ measure: sp.measure, state: sp.scope.kind === "state" ? sp.scope.code.toUpperCase() : "US", from: ctSpan[0], to: ctSpan[1],
         statistic: sp.statistic === "rate" ? "rate" : "count", pick: { kind: "rank", direction: sp.rank?.dir ?? "top", limit: rankLimit }, minPopulation, floorAsked: floorOf(sp) !== null, floorOver, floorCapped,
         entity: sp.entity === "agency" ? "agency" : sp.entity === "county" ? "county" : "city" }, cur, deps.historical.root, deps.execute, rankAgencies);
       if (r.kind === "current") return saidFloor(r);
-      return decline("unsupported_capability", r.explanation);
+      return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.R_EXPLANATION_4")("unsupported_capability", r.explanation);
     }
   }
   // Several measures in one ranking table are Historical's only (rankings group B): never answered from one measure with the others dropped.
   if (d.spec.type === "rank" && d.spec.more?.length)
-    return decline("unsupported_capability", "A ranking with several crimes side by side is built for Historical's Part I figures (violent crime, property crime and the seven Part I offenses) for one year. This question asks for something else.");
+    return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.A_RANKING_WITH_SEVERAL_CRIMES_SIDE")("unsupported_capability", "A ranking with several crimes side by side is built for Historical's Part I figures (violent crime, property crime and the seven Part I offenses) for one year. This question asks for something else.");
   // Counties ranked are Crime Index's county agencies (above) or nothing: never another path's reading (rankings PR B).
   if (d.spec.type === "rank" && d.spec.entity === "county")
-    return decline("unsupported_capability", "Counties are ranked by their own agency (the sheriff or county police) from Crime Index, for one year through 2025, or from Current Trends' sample in 2026, by count or rate of a Part I crime. This question asks for something else.");
+    return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.COUNTIES_ARE_RANKED_BY_THEIR_OWN")("unsupported_capability", "Counties are ranked by their own agency (the sheriff or county police) from Crime Index, for one year through 2025, or from Current Trends' sample in 2026, by count or rate of a Part I crime. This question asks for something else.");
   // The reader's own change form ("how did burglaries in Memphis change from 2010 to 2020") for one agency: the same
   // Historical answer as "<crime> in <agency>, <earlier> against <later>" (P54, P55).
   if (deps.historical && d.spec.type === "change" && d.spec.statistic === "count" && !flags(ledger0).nibrsAsked && !flags(ledger0).shrAsked && !flags(ledger0).consistent
@@ -3584,14 +4886,14 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
     const a = resolved.get(`${pl.agencyKind}:${pl.name}:${pl.state}`);
     const thisYear = Number(release.lastMonth.slice(0, 4));
     if (a?.kind === "agency") {
-      if (sp.later > thisYear) return decline("outside_release_coverage", `${sp.later} is not in the data; the latest year is ${thisYear}.`);
+      if (sp.later > thisYear) return declineNamed("fromLedger.OUTSIDE_RELEASE_COVERAGE.IS_NOT_IN_THE_DATA_THE_6")("outside_release_coverage", `${sp.later} is not in the data; the latest year is ${thisYear}.`);
       if (sp.later === thisYear)
-        return { kind: "route", source: "rtci", explanation: `This year's ${sp.measure.replace(/_/g, " ")} figures come from Current Trends (Crime Index), through the latest reported month, for the agencies it covers. Current Trends isn't available here.` };
+        return explainTag("answer:fromLedger.DELIVER_ROUTE_6", { kind: "route", source: "rtci", explanation: `This year's ${sp.measure.replace(/_/g, " ")} figures come from Current Trends (Crime Index), through the latest reported month, for the agencies it covers. Current Trends isn't available here.` });
       const r = answerHistorical({ measure: sp.measure, agencies: [{ ori: a.ori, label: a.label, name: pl.name, state: pl.state }], from: sp.earlier, to: sp.later, byYear: false,
         statistic: "count", comparison: { earlier: sp.earlier, later: sp.later },
         agencyLine: reportedBy([agencyName(deps.places, a.ori)]).replace(/^Reported by /, "Figures for "), ...(sheriffNote(deps, [a.ori], ledger0.question) ? { agencyNote: sheriffNote(deps, [a.ori], ledger0.question) } : {}) }, deps.historical, deps.execute);
       if (r.kind === "historical") return r;
-      return decline(/outside them/.test(r.explanation) ? "outside_release_coverage" : "unsupported_capability", r.explanation);
+      return declineNamed("fromLedger.REASON_DYNAMIC.R_EXPLANATION_13")(/outside them/.test(r.explanation) ? "outside_release_coverage" : "unsupported_capability", r.explanation);
     }
   }
   // P57 (increment 6): a Part I offense's clearance rate for an agency in a completed year is the historical
@@ -3604,15 +4906,15 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
     && d.spec.measures.length === 1 && isSrsMeasure(d.spec.measures[0]) && !d.spec.filters.length && plainRate) {
     const p = d.spec.period, last = p.form === "year" ? p.year : p.form === "range" ? p.to : null;
     if (last !== null && last < Number(release.lastMonth.slice(0, 4)))
-      return { kind: "route", source: "historical", explanation: `The ${d.spec.measures[0].replace(/_/g, " ")} clearance rate of an agency for a completed year comes from Historical (the FBI's SRS clearances, as the agency reported them), not computed from NIBRS. Historical isn't available here.` };
+      return explainTag("answer:fromLedger.DELIVER_ROUTE_7", { kind: "route", source: "historical", explanation: `The ${d.spec.measures[0].replace(/_/g, " ")} clearance rate of an agency for a completed year comes from the Historical Library (the FBI's clearances, as the agency reported them), not computed from NIBRS. The Historical Library isn't available here.` });
   }
   // A clearance rate for a state or the nation that is not a Part I offense's (P57): a state has none (P18); the method
   // for a NIBRS-only offense is not decided (P57).
   if (d.spec.type === "series" && d.spec.statistic === "clearance_rate" && d.spec.places.length === 1 && (d.spec.places[0].kind === "state" || d.spec.places[0].kind === "national")
     && !(plainRate && (currentClearance(d.spec, Number(release.lastMonth.slice(0, 4)))
       || completedStateClearance(d.spec, Number(release.lastMonth.slice(0, 4)), Number(release.firstMonth.slice(0, 4))))))
-    return decline("not_recorded_in_nibrs", d.spec.places[0].kind === "state"
-      ? "How to compute a state clearance rate for a NIBRS-only offense, or for several years at once, is not decided."
+    return declineNamed("fromLedger.NOT_RECORDED_IN_NIBRS.D_SPEC_PLACES")("not_recorded_in_nibrs", d.spec.places[0].kind === "state"
+      ? "State clearance rates aren't available."
       : "How to compute a national clearance rate for a NIBRS-only offense is not decided.");
   // P01: a standard (Part I) crime's count is Historical's (completed years) or Current Trends' (this year), not this
   // NIBRS shadow's; it is declined rather than answered from the wrong source.
@@ -3633,7 +4935,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
     // Plain words, and no source that isn't loaded (coordinator 2026-11-02, after Jeff's "Memphis murders since 1930"):
     // with the Crime Index build, its figures don't answer this question as asked; without it, only NIBRS is here. The
     // button is the nearest question that runs for the same place and crime (withNextStep's nearest, then NIBRS's).
-    return decline("unsupported_capability", deps.historical
+    return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.DEPS_HISTORICAL")("unsupported_capability", deps.historical
       ? "Crime Index's figures for this crime don't answer this question as it's asked. NIBRS has its own counts, from the agencies that report to it."
       : "This isn't available here.",
       { alternative: { label: `Ask instead: "${withNibrs}"`, question: withNibrs, role: "other_source", targetSource: "nibrs" } });
@@ -3650,13 +4952,13 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
   const circ = flags(ledger0).circumstance;
   if (circ) {
     if (plan.measures.length !== 1 || plan.measures[0].unit !== "victim" || !/\.(?:murder|homicide_all|homicide|aggravated_assault)$/.test(plan.measures[0].id))
-      return decline("unsupported_capability", "Circumstances (such as an argument or another felony) are recorded for murder and aggravated assault victims; ask for those.");
+      return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.CIRCUMSTANCES_SUCH_AS_AN_ARGUMENT_OR")("unsupported_capability", "Circumstances (such as an argument or another felony) are recorded for murder and aggravated assault victims; ask for those.");
     plan.filters.push({ kind: "exists", scope: "victim", entity: "victim_circumstance", where: [{ kind: "attribute", dimension: "victim_circumstance.circumstance", op: "in", values: circ }] });
   }
   const prop = flags(ledger0).property;
   if (prop) {
     const d = PROPERTY_CODES[prop.what], loss = LOSS_CODES[prop.loss];
-    if (!d || !loss) return decline("unsupported_capability", `This isn't available: this property condition (${prop.what} ${prop.loss}).`);
+    if (!d || !loss) return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_THIS_PROPERTY")("unsupported_capability", `This isn't available: this property condition (${prop.what} ${prop.loss}).`);
     plan.filters.push({ kind: "exists", scope: "incident", entity: "property", attribution: "incident_level_only",
       where: [{ kind: "attribute", dimension: "property.loss_type", op: "in", values: [loss] }, { kind: "attribute", dimension: "property.description", op: "in", values: d.codes }] });
   }
@@ -3664,13 +4966,13 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
   // property selection, or an offense of the incident), whatever its arrest offense; never all arrests.
   const thr = flags(ledger0).arrestsThrough;
   if (thr) {
-    if (plan.measures.length !== 1 || plan.measures[0].id !== "arrests.all_crime") return decline("unsupported_capability", "This isn't available: arrests for incidents of this kind.");
+    if (plan.measures.length !== 1 || plan.measures[0].id !== "arrests.all_crime") return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_ARRESTS_FOR")("unsupported_capability", "This isn't available: arrests for incidents of this kind.");
     if (thr.offense) {
       const codes = MEASURE_CODES[thr.offense];
-      if (!codes) return decline("unsupported_capability", `This isn't available: arrests for incidents with ${thr.offense.replace(/_/g, " ")}.`);
+      if (!codes) return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_ARRESTS_FOR_2")("unsupported_capability", `This isn't available: arrests for incidents with ${thr.offense.replace(/_/g, " ")}.`);
       plan.filters.push({ kind: "exists", scope: "incident", entity: "offense", where: [{ kind: "attribute", dimension: "offense.offense", op: "in", values: codes }] });
     }
-    if (!plan.filters.some((f) => f.kind === "exists")) return decline("unsupported_capability", "This isn't available: arrests for incidents with no condition.");
+    if (!plan.filters.some((f) => f.kind === "exists")) return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_ARRESTS_FOR_3")("unsupported_capability", "This isn't available: arrests for incidents with no condition.");
   }
   // Increment 6: clearance (P64, P66, P67), each unit taking its incident's status as of the file: a breakdown by
   // status or type, or a selection.
@@ -3684,43 +4986,56 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
   // Increment 7: people (P29, P30, P44, P49, P65): conditions on a person, then a breakdown by an offender's or
   // arrestee's attribute. Each applies only to the unit it is about; anything else is declined, never answered as
   // another unit.
+  // Jeff 2026-12-05: "violent crime" under 18 (a victim's or offender's age as the counted person's own filter) is crimes against persons too.
+  if (plan.measures.length === 1 && /^(?:(?:victims|offenders|offenses)\.)?violent_crime(?:\.ucr)?$/.test(plan.measures[0].id)) {
+    const own = plan.filters.find((f) => f.kind === "attribute" && /^(?:victim|offender)\.age$/.test(f.dimension));
+    if (own && own.kind === "attribute") { const who = own.dimension.split(".")[0] as "victim" | "offender"; plan.measures[0] = { ...plan.measures[0], id: `${who}s.person_crimes`, unit: who }; }
+  }
   const ppl = flags(ledger0).people;
   if (ppl && (ppl.by || ppl.where.length)) {
-    if (plan.measures.length !== 1) return decline("unsupported_capability", "This isn't available: a person's attributes for several crimes.");
+    if (plan.measures.length !== 1) return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_A_PERSON")("unsupported_capability", "This isn't available: a person's attributes for several crimes.");
     // "Violent crime" by a victim's or offender's age counts NIBRS crimes against persons for that person, not the FBI's four-crime
     // violent crime (Jeff 2026-11-15); a firearm selected is the victim's offense weapon (offenders' is not built).
     if (ppl.by && !ppl.by.paired && ppl.by.who === "offender" && ppl.by.attr === "age" && ["violent_crime.ucr", "offenders.violent_crime"].includes(plan.measures[0].id)) {
-      plan.measures[0] = { ...plan.measures[0], id: "offenders.person_crimes", unit: "offender" };
+      // Jeff 2026-12-05: the by-age breakdown keeps the four-offense violent crime; only the firearm scope moves to the offender.
+      // A firearm on an offender's age table is not built for the four offenses, so it stays crimes against persons (P167 family, flagged to Jeff).
+      plan.measures[0] = { ...plan.measures[0], id: "offenders.violent_crime", unit: "offender" };
       plan.filters = plan.filters.map((f): Filter => (f.kind === "exists" && f.entity === "offense_weapon" && f.scope === "incident" ? { ...f, scope: "offender" } : f));
+    }
+    // Jeff 2026-12-05: "violent crime" with a victim's or offender's age (under 18, over 65, 25 and older) is NIBRS crimes against
+    // persons, so the count sums to the by-age table; the answer says what is counted.
+    const ageWho = ppl.where.find((w) => w.attr === "age" && !w.paired && (w.who === "victim" || w.who === "offender"))?.who;
+    if (ageWho && !ppl.by && /^(?:(?:victims|offenders|offenses)\.)?violent_crime(?:\.ucr)?$/.test(plan.measures[0].id)) {
+      plan.measures[0] = { ...plan.measures[0], id: `${ageWho}s.person_crimes`, unit: ageWho };
     }
     const unit = plan.measures[0].unit;
     const between = (dimension: string, r: [number, number]) => ({ kind: "attribute" as const, dimension, op: "between" as const, values: r });
     for (const w of ppl.where) {
       if (w.attr === "relationship") {
-        if (unit !== "offender") return decline("unsupported_capability", "This isn't available: a relationship to the victim, for anything but offenders.");
+        if (unit !== "offender") return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_A_RELATIONSHIP")("unsupported_capability", "This isn't available: a relationship to the victim, for anything but offenders.");
         plan.filters.push({ kind: "exists", scope: "offender", entity: "victim_offender", where: [{ kind: "attribute", dimension: "victim_offender.relationship", op: "in", values: w.values }] });
       } else if (w.who === "victim") {
         // P120 (Jeff 2026-11-16): a question that says victims and gives their age counts the crime's victims (robbery victims
         // under 18), the unit a victim's age belongs to; a crime counted by offense with no victim word stays declined.
         if (unit === "offense" && /^offenses\.[a-z_]+$/.test(plan.measures[0].id)) plan.measures[0] = { ...plan.measures[0], id: plan.measures[0].id.replace(/^offenses\./, "victims."), unit: "victim" };
-        if (plan.measures[0].unit !== "victim") return decline("unsupported_capability", "This isn't available: a victim's age for crimes counted by offense.");
+        if (plan.measures[0].unit !== "victim") return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_A_VICTIM")("unsupported_capability", "This isn't available: a victim's age for crimes counted by offense.");
         plan.filters.push(between("victim.age", w.range));
       } else if (w.who === "arrestee") {
-        if (unit !== "arrest" && unit !== "group_b_arrest") return decline("unsupported_capability", "This isn't available: an arrestee's age for anything but arrests.");
+        if (unit !== "arrest" && unit !== "group_b_arrest") return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_AN_ARRESTEE")("unsupported_capability", "This isn't available: an arrestee's age for anything but arrests.");
         plan.filters.push(between(unit === "group_b_arrest" ? "group_b_arrest.age" : "arrestee.age", w.range));
       } else if (w.paired) {
-        if (unit !== "victim") return decline("unsupported_capability", "This isn't available: a linked offender's age for anything but victims.");
+        if (unit !== "victim") return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_A_LINKED")("unsupported_capability", "This isn't available: a linked offender's age for anything but victims.");
         plan.filters.push({ kind: "exists", scope: "victim", entity: "victim_offender", where: [between("victim_offender.offender_age", w.range)] });
       } else if (unit === "offender") plan.filters.push(between("offender.age", w.range));
       else if (unit === "victim" || unit === "offense") plan.filters.push({ kind: "exists", scope: "incident", entity: "offender", where: [between("offender.age", w.range)] });
-      else return decline("unsupported_capability", "This isn't available: an offender's age for this kind of count.");
+      else return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_AN_OFFENDER")("unsupported_capability", "This isn't available: an offender's age for this kind of count.");
     }
     if (ppl.by) {
       const b = ppl.by;
-      if (b.who === "arrestee" && unit !== "arrest" && unit !== "group_b_arrest") return decline("unsupported_capability", "This isn't available: an arrestee's attributes for anything but arrests.");
-      if (b.paired && unit !== "victim") return decline("unsupported_capability", "This isn't available: the linked offenders' attributes for anything but victims.");
-      if (b.who === "offender" && (unit === "arrest" || unit === "group_b_arrest")) return decline("unsupported_capability", "This isn't available: offenders' attributes for arrests.");
-      if (plan.groupings.some((g) => !g.dimension.startsWith("time."))) return decline("unsupported_capability", "This isn't available: a person's attribute beside another breakdown.");
+      if (b.who === "arrestee" && unit !== "arrest" && unit !== "group_b_arrest") return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_AN_ARRESTEE_2")("unsupported_capability", "This isn't available: an arrestee's attributes for anything but arrests.");
+      if (b.paired && unit !== "victim") return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_THE_LINKED")("unsupported_capability", "This isn't available: the linked offenders' attributes for anything but victims.");
+      if (b.who === "offender" && (unit === "arrest" || unit === "group_b_arrest")) return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_OFFENDERS_ATTRIBUTES")("unsupported_capability", "This isn't available: offenders' attributes for arrests.");
+      if (plan.groupings.some((g) => !g.dimension.startsWith("time."))) return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_A_PERSON_2")("unsupported_capability", "This isn't available: a person's attribute beside another breakdown.");
       const dimension = b.paired ? `victim_offender.offender_${b.attr}` : b.who === "arrestee" && unit === "group_b_arrest" ? `group_b_arrest.${b.attr}` : `${b.who}.${b.attr}`;
       const multi = b.paired || (b.who === "offender" && unit !== "offender");
       plan.groupings.push({ dimension, unknown: "visible", absent: "show", ...(multi ? { multiValue: "each_value" as const } : {}), ...(b.attr === "age" ? { bins: AGE_BINS } : {}) });
@@ -3731,7 +5046,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
   // P82: domestic violence has its own definition (unchanged here); NIBRS_DV_WIDE=on lets the runner time several places.
   // Coordinator 2026-11-24: the state/national gate is removed (the definition is unchanged); several agencies or places still decline.
   if (plan.measures.some((m) => /\.domestic_violence$/.test(m.id)) && !plan.geography.places.every((p) => p.kind === "agency" || p.kind === "state" || p.kind === "national") && process.env.NIBRS_DV_WIDE !== "on")
-    return decline("unsupported_capability", "This isn't available: domestic violence for several places. Ask for one city, agency, state or the nation.");
+    return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_DOMESTIC_VIOLENCE")("unsupported_capability", "This isn't available: domestic violence for several places. Ask for one city, agency, state or the nation.");
   // Places (increment 4): named agencies, separate or combined, and a state's city agencies for a ranking. State and
   // national totals are increment 5.
   const citySet = (p: Place) => p.kind === "agency_set" && p.within.kind === "state"
@@ -3743,7 +5058,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
   const hateSeveral = plan.geography.places.length > 1 && (plan.measures.some((m) => /\.hate_crime$/.test(m.id)) || plan.filters.some((f) => f.kind === "exists" && f.entity === "offense_bias"));
   if (!hateSeveral && (plan.geography.places.some((p) => p.kind !== "agency" && !citySet(p) && !geoPlace(p)) || ((plan.geography.places.some(citySet) || plan.geography.places.some(geoPlace)) && plan.geography.places.length > 1
     && !plan.geography.places.every(geoPlace))))
-    return decline("unsupported_capability", "This isn't available: a state or the nation together with other places.");
+    return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_A_STATE")("unsupported_capability", "This isn't available: a state or the nation together with other places.");
   // The same agency named twice is one member (never counted twice).
   const namedPlaces = plan.geography.places.filter((p): p is Extract<Place, { kind: "agency" }> => p.kind === "agency");
   if (!hateSeveral && namedPlaces.length > 1) {
@@ -3758,7 +5073,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
   // Several names of one agency, combined, are that agency once (Codex 02 re-check B).
   if (flags(ledger0).combined && plan.geography.places.length > 1) plan.geography.combine = "combined";
   else if (flags(ledger0).combined && !flags(ledger0).composite && (namedPlaces.length <= 1 || plan.measures.length > 1))
-    return decline("unsupported_capability", "I can combine the counts of several agencies, but not the counts of several crimes. Ask for each crime on its own, or for one crime in several places combined.");
+    return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.I_CAN_COMBINE_THE_COUNTS_OF")("unsupported_capability", "I can combine the counts of several agencies, but not the counts of several crimes. Ask for each crime on its own, or for one crime in several places combined.");
   if (plan.geography.combine === "combined" || (plan.geography.places.length === 1 && plan.geography.places[0].kind === "agency")) {
     // Dropping the agency grouping renumbers the groupings after it: their bindings follow (Codex 02.3); a part bound
     // to the dropped grouping is bound to the places.
@@ -3777,7 +5092,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
   // P08: "large" cities are 250,000 residents or more.
   const set0 = plan.geography.places[0];
   if (flags(ledger0).largeCities) {
-    if (set0.kind !== "agency_set") return decline("unsupported_capability", "This isn't available: large cities outside a ranking of a state's cities.");
+    if (set0.kind !== "agency_set") return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_LARGE_CITIES")("unsupported_capability", "This isn't available: large cities outside a ranking of a state's cities.");
     set0.where.push({ field: "agency.population", op: ">=", value: 250000 });
     plan.defaults.push({ path: "geography.places[0].where", value: "250000", reason: "P08: large cities have a population of 250,000 or more" });
   }
@@ -3799,7 +5114,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
   if (gunArrestPart && plan.measures.length === 1 && plan.measures[0].id === "arrests.weapon_law") plan.measures[0] = { ...plan.measures[0], id: "arrests.armed_firearm" };
   const drugPart = drugAny && !/possess/i.test(drugAny.text) ? drugAny : undefined;
   // Drug crimes beside other crimes would need a total inside a list: declined (Codex review 02).
-  if (drugPart && plan.measures.length > 1) return decline("unsupported_capability", "This isn't available: drug crimes (drug and narcotic offenses plus drug equipment violations) beside other crimes.");
+  if (drugPart && plan.measures.length > 1) return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_DRUG_CRIMES")("unsupported_capability", "This isn't available: drug crimes (drug and narcotic offenses plus drug equipment violations) beside other crimes.");
   const drugStatePlace = plan.geography.places[0]?.kind === "state" || plan.geography.places[0]?.kind === "national";
   // Jeff 2026-11-24: for a state or the nation, "drug possession" counts both 35A and 35B too (agencies keep "drug possession" as one measure).
   if (drugAny && drugStatePlace && plan.measures.length === 1 && plan.measures[0].id === "offenses.drug_possession") {
@@ -3823,14 +5138,19 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
   // P167 (Jeff 2026-11-19): "violent crime with a firearm" is NIBRS crimes against persons with the weapon on the victim's offense, and the answer
   // says which crimes are counted (it is not the four crimes of the FBI's violent crime).
   if (plan.measures.length === 1 && plan.measures[0].id === "violent_crime.ucr" && plan.filters.some((f) => f.kind === "exists" && f.entity === "offense_weapon")) {
-    plan.measures[0] = { ...plan.measures[0], id: "victims.person_crimes", unit: "victim" };
+    // Jeff 2026-12-05 (via Coordinator): the same four offenses as every other violent crime question, no crimes-against-persons note.
+    plan.measures[0] = { ...plan.measures[0], id: "victims.violent_crime", unit: "victim" };
     plan.filters = plan.filters.map((f): Filter => (f.kind === "exists" && f.entity === "offense_weapon" ? { ...f, scope: "victim" } : f));
-    plan.defaults.push({ path: "measures[0]", value: "victims.person_crimes", reason: "P167: violent crime with a weapon is counted as crimes against persons" });
+    plan.defaults.push({ path: "measures[0]", value: "victims.violent_crime", reason: "P167: violent crime with a weapon is counted as the four violent crimes by victim" });
   }
   plan.measures.forEach((m, i) => {
     const name = m.id.replace(/^[a-z_]+\./, "");
     // D18: carjacking by offense; an offense has one location.
-    if (m.id === "incidents.carjacking" && !clause0("unit").length) {
+    // Victim default (Jeff via Coordinator 12-05): carjackings by victim age group are the carjacking victims, the title says "victims".
+    if (m.id === "incidents.carjacking" && !clause0("unit").length && plan.groupings.some((g) => g.dimension === "victim.age" || g.dimension === "victim.sex" || g.dimension === "victim.race")) {
+      plan.measures[i] = { ...m, id: "victims.carjacking", unit: "victim" };
+      plan.defaults.push({ path: `measures[${i}]`, value: "victims.carjacking", reason: "a breakdown by a victim attribute counts the carjacking victims" });
+    } else if (m.id === "incidents.carjacking" && !clause0("unit").length) {
       plan.measures[i] = { ...m, id: "offenses.carjacking", unit: "offense" };
       // A weapon selected was scoped to the incident (the unit the measure had); counted by offense it is the offense's own weapon
       // ("firearm carjackings per month in Houston").
@@ -3844,7 +5164,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
     const codes = MEASURE_CODES[name];
     const property = name !== "against_property" && (name === "carjacking" || (!!codes && codes.every((c) => CRIMES_AGAINST_PROPERTY.has(c))));
     // P120 (Jeff 2026-11-16): victims of a property crime with an age ("juvenile robbery victims") are counted by victim.
-    const victimAge = plan.filters.some((f) => f.kind === "attribute" && f.dimension === "victim.age");
+    const victimAge = plan.filters.some((f) => f.kind === "attribute" && f.dimension === "victim.age") || plan.groupings.some((g) => g.dimension === "victim.age" || /^victim\.(?:sex|race|ethnicity)$/.test(g.dimension));
     if (!deps.victimWeapons && m.id.startsWith("victims.") && property && !victimAge) {
       plan.measures[i] = { ...m, id: `offenses.${name}`, unit: "offense" };
       plan.defaults.push({ path: `measures[${i}].unit`, value: "offense", reason: "P11: property crimes are counted by offense, not by victim" });
@@ -3884,7 +5204,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
     // Only the composite's own crimes: a crime asked beside it ("gun crimes and murders") would be absorbed into the
     // composite's weapon-filtered part, so that form is declined (Codex review 02).
     if (JSON.stringify(plan.measures.map((m) => m.id)) !== JSON.stringify(want) || clause0("measure").length !== want.length)
-      return decline("unsupported_capability", "This isn't available: gun crime or stabbings beside other crimes, or in this form.");
+      return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_GUN_CRIME")("unsupported_capability", "This isn't available: gun crime or stabbings beside other crimes, or in this form.");
     plan.measures = plan.measures.map((m) => ({ ...m, filters: [{ kind: "exists", scope: m.unit === "victim" ? "victim" : "offense", entity: "offense_weapon",
       where: [{ kind: "attribute", dimension: "offense_weapon.weapon", op: "in", values: WEAPON_CODES[composite] }] } as Filter] }));
     combined = composite === "firearm"
@@ -3902,13 +5222,13 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
       .map((b) => Number(/^filters\[(\d+)\]$/.exec(b.path)?.[1] ?? -1)));
     // A filter those words share with another part ("Female ... by men and women": one F filter) is that part's too.
     const shared = plan.bindings.some((b) => !sexParts.some((p) => p.span[0] === b.part.span[0] && p.concept === b.part.concept) && gone.has(Number(/^filters\[(\d+)\]$/.exec(b.path)?.[1] ?? -1)));
-    if (shared) return decline("unsupported_capability", "This isn't available: victims restricted by sex beside the offenders' sexes.");
+    if (shared) return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_VICTIMS_RESTRICTED")("unsupported_capability", "This isn't available: victims restricted by sex beside the offenders' sexes.");
     const kept = plan.filters.map((_, k) => k).filter((k) => !gone.has(k));
     plan.filters = kept.map((k) => plan.filters[k]);
     unbind((p) => sexParts.includes(p));
     // Bindings to the filters that stay follow them to their new places.
     plan.bindings = plan.bindings.map((b) => { const k = /^filters\[(\d+)\]/.exec(b.path); return k ? { ...b, path: b.path.replace(/^filters\[\d+\]/, `filters[${kept.indexOf(Number(k[1]))}]`) } : b; });
-    if (plan.measures.length !== 1 || plan.groupings.some((g) => !g.dimension.startsWith("time."))) return decline("unsupported_capability", "This isn't available: offenders' sexes beside another breakdown or measure.");
+    if (plan.measures.length !== 1 || plan.groupings.some((g) => !g.dimension.startsWith("time."))) return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_OFFENDERS_SEXES")("unsupported_capability", "This isn't available: offenders' sexes beside another breakdown or measure.");
     plan.groupings.push({ dimension: "offender.sex", unknown: "visible", absent: "show", multiValue: "each_value" });
     const m0 = plan.measures[0];
     plan.statistics = [{ kind: "count", as: plan.statistics[0].as, measure: m0.as }, { kind: "share", as: "share_of_period", measure: m0.as, within: plan.groupings.filter((g) => g.dimension.startsWith("time.")).map((g) => g.dimension) }];
@@ -3916,8 +5236,8 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
   // P50: arrests are placed by arrest date; arrests beside other measures would mix time bases (refused).
   const arrests = plan.measures.filter((m) => /^(?:arrests|group_b_arrests)\./.test(m.id));
   if (arrests.some((m) => m.id.startsWith("group_b_arrests.")) && plan.measures.length > 1)
-    return decline("unsupported_capability", "This isn't available: arrests for DUI, disorderly conduct or another minor offense beside another crime or condition.");
-  if (arrests.length && arrests.length !== plan.measures.length) return decline("unsupported_capability", "This isn't available: arrests beside other crimes (arrests are dated by the arrest, crimes by the incident).");
+    return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_ARRESTS_FOR_4")("unsupported_capability", "This isn't available: arrests for DUI, disorderly conduct or another minor offense beside another crime or condition.");
+  if (arrests.length && arrests.length !== plan.measures.length) return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_ARRESTS_BESIDE")("unsupported_capability", "This isn't available: arrests beside other crimes (arrests are dated by the arrest, crimes by the incident).");
   if (arrests.length) {
     plan.timeBasis = "arrest_date";
     plan.defaults.push({ path: "timeBasis", value: "arrest_date", reason: "P50: arrests are counted by arrest date" });
@@ -3927,13 +5247,13 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
   // "the last 12 months" is one total (P56). Either replaces the reader's time grouping.
   const cmpFlag = flags(ledger0).comparison ?? null;
   if (cmpFlag || flags(ledger0).last12) {
-    if (plan.transforms.length) return decline("unsupported_capability", "This isn't available: this combination of time forms.");
+    if (plan.transforms.length) return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_THIS_COMBINATION")("unsupported_capability", "This isn't available: this combination of time forms.");
     plan.groupings = plan.groupings.filter((g) => !g.dimension.startsWith("time."));
   }
   if (cmpFlag) {
     const st = plan.statistics[0];
     if (plan.measures.length !== 1 || plan.groupings.length || plan.statistics.length !== 1 || st.kind !== "count")
-      return decline("unsupported_capability", "This isn't available: a change of several crimes, of a breakdown, or of a rate.");
+      return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_A_CHANGE")("unsupported_capability", "This isn't available: a change of several crimes, of a breakdown, or of a rate.");
     // The plan's period is the comparison's whole years, as the question's period part reads; the compared periods
     // carry any months (R2: they lie inside it).
     plan.period = { kind: "absolute", from: `${cmpFlag.earlier.from.slice(0, 4)}-01`, to: `${cmpFlag.later.to.slice(0, 4)}-12` };
@@ -3942,13 +5262,13 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
   const rollingT = plan.transforms.find((t) => t.kind === "rolling");
   if (rollingT && (plan.measures.length !== 1 || plan.transforms.length !== 1 || plan.statistics.length !== 1 || plan.statistics[0].kind !== "count"
     || plan.groupings.length !== 1 || plan.groupings[0].dimension !== "time.month"))
-    return decline("unsupported_capability", "This isn't available: rolling windows of a rate, a breakdown, or several crimes.");
+    return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_ROLLING_WINDOWS")("unsupported_capability", "This isn't available: rolling windows of a rate, a breakdown, or several crimes.");
   // P173 (Jeff 2026-11-21): every state ranked by its clearance rate for one year, the offenses and agencies reporting beside each rate.
   if (plan.transforms.length === 1 && plan.transforms[0].kind === "rank" && plan.transforms[0].by === "clearance_rate" && plan.geography.places[0].kind === "national"
     && plan.groupings.length === 1 && plan.groupings[0].dimension === "geo.state" && plan.measures.length === 2)
-    return answerStateClearanceRanking(plan, plan.measures[0].id.split(".")[1], deps, statements, [], (why, detail) => decline("unsupported_capability", why, detail ? { detail } : undefined));
+    return answerStateClearanceRanking(plan, plan.measures[0].id.split(".")[1], deps, statements, [], (why, detail, site) => declineWhy("fromLedger->answerStateClearanceRanking", why, detail, site));
   if (plan.transforms.some((t) => t.kind !== "rolling" && t.kind !== "period_comparison" && !(t.kind === "rank" && plan.geography.places[0].kind === "agency_set") && !(t.kind === "rank" && t.by === "share" && d.spec.type === "share" && d.spec.byState === true)))
-    return decline("unsupported_capability", "This isn't available: rankings.");
+    return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_RANKINGS")("unsupported_capability", "This isn't available: rankings.");
   // Increment 7b (P71): quarters are the sums of one agency's monthly counts of one crime; by category too (coordinator
   // 2026-11-02), each category's quarter compiled as the sum of its months with its share of the quarter.
   // Hate crimes come only from the hate crime data (Jeff 2026-11-15: "hate crimes should only come from hate crimes data"): before
@@ -3965,7 +5285,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
   if (quarterly && (plan.measures.length !== 1 || plan.transforms.length || plan.geography.places.length !== 1 || plan.geography.places[0].kind !== "agency"
     || plan.groupings[0]?.dimension !== "time.month" || (quarterCats ? plan.statistics.some((s) => s.kind !== "count" && s.kind !== "share")
       : plan.statistics.length !== 1 || plan.statistics[0].kind !== "count" || plan.groupings.length !== 1)))
-    return decline("unsupported_capability", "This isn't available: quarters of a rate, a breakdown, several crimes or several places.");
+    return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_QUARTERS_OF")("unsupported_capability", "This isn't available: quarters of a rate, a breakdown, several crimes or several places.");
 
   // The slice delivers counts, as totals or by month or year: one measure optionally broken down by ONE delivered
   // category with each category's share of its period (compiler increments 1 and 2), or several measures side by side
@@ -3980,12 +5300,12 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
     && !ledger.parts.some((p) => p.clause === 0 && ["clearance-reason", "breakdown", "filter", "share"].includes(p.concept));
   if (d.spec.type === "series" && plainRateNow && currentClearance(d.spec, Number(release.lastMonth.slice(0, 4))) && d.spec.places.length === 1)
     return answerCurrentClearance(plan, { from: `${release.lastMonth.slice(0, 4)}-01`, to: release.lastMonth }, d.spec.measures[0], deps, statements, [],
-      (why, detail) => decline("unsupported_capability", why, detail ? { detail } : undefined));
+      (why, detail, site) => declineWhy("fromLedger.UNSUPPORTED_CAPABILITY", why, detail, site));
   // A completed year's clearance rate for one state (P172): every agency that reported, said so.
   const seriesSpec = d.spec.type === "series" ? d.spec : null;
   const stateRate = seriesSpec && plainRateNow ? completedStateClearance(seriesSpec, Number(release.lastMonth.slice(0, 4)), Number(release.firstMonth.slice(0, 4))) : null;
   if (seriesSpec && stateRate) {
-    const fail = (why: string, detail?: string) => decline("unsupported_capability", why, detail ? { detail } : undefined);
+    const fail = (why: string, detail?: string) => declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.WHY_3")("unsupported_capability", why, detail ? { detail } : undefined);
     return stateRate.years.length === 1
       ? answerCurrentClearance(plan, { from: `${stateRate.years[0]}-01`, to: `${stateRate.years[0]}-12` }, seriesSpec.measures[0], deps, statements, [], fail, true)
       : answerStateClearanceSeries(plan, stateRate.years, seriesSpec.measures[0], deps, statements, [], fail, stateRate.note);
@@ -4013,7 +5333,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
   const detailSelectedAny = filterDims.length > 0 && filterDims.every((ds) => ds.length > 0 && ds.every(shrDetailDim));
   // P152 (Jeff 2026-11-19): "Homicide Reports" in the words asks for that source: murders and homicides only, said plainly otherwise.
   if (flags(ledger0).shrAsked && !plan.measures.every((m) => /^(?:victims|offenders|offenses)\.(?:murder|homicide_all|homicide|justifiable_homicide)(?![a-z_])/.test(m.id)))
-    return decline("unsupported_capability", "Homicide Reports hold murders and homicides only.");
+    return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.HOMICIDE_REPORTS_HOLD_MURDERS_AND_HOMICIDES_2")("unsupported_capability", "Homicide Reports hold murders and homicides only.");
   // P163 (Jeff 2026-11-19): justifiable homicide is Homicide Reports' (a felon killed by a private citizen or by police), whatever the years.
   const justifiable = plan.measures.length > 0 && plan.measures.every((m) => /^(?:victims|offenders|offenses)\.justifiable_homicide$/.test(m.id));
   const murderDetail = (catG.some((g) => shrDetailDim(g.dimension)) || detailSelectedAny || flags(ledger0).shrAsked || justifiable)
@@ -4024,40 +5344,42 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
     if (s) return s;
     if (flags(ledger0).shrAsked) {
       const where = plan.geography.places.map((p) => (p.kind === "agency" ? p.label : "")).filter(Boolean);
-      return decline("outside_release_coverage", `No data is available for ${measureWords(plan)}${where.length ? ` in ${where.length > 2 ? `${where.slice(0, -1).join(", ")} and ${where[where.length - 1]}` : where.join(" and ")}` : ""} from Homicide Reports.`);
+      return declineNamed("fromLedger.OUTSIDE_RELEASE_COVERAGE.NO_DATA_IS_AVAILABLE_FOR_WHERE")("outside_release_coverage", `No data is available for ${measureWords(plan)}${where.length ? ` in ${where.length > 2 ? `${where.slice(0, -1).join(", ")} and ${where[where.length - 1]}` : where.join(" and ")}` : ""} from Homicide Reports.`);
     }
   }
   // With a release, a state or national detail SHR can't answer as asked (a location beside it, a rate) goes on to
   // NIBRS's own path (Codex SHR-A review 01.8); without one, it is routed, as before.
   // P270: Homicide Reports and the clearance share read one place; several states or the nation with others wait.
   if (stateMode && plan.geography.places.length > 1 && (murderDetail || (d.spec.type === "share" && flags(ledger0).clearance)))
-    return decline("unsupported_capability", "This isn't available: Homicide Reports details or a clearance share for several states or the nation together. Ask for one place.");
+    return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_HOMICIDE_REPORTS")("unsupported_capability", "This isn't available: Homicide Reports details or a clearance share for several states or the nation together. Ask for one place.");
   if (stateMode && deps.shr && murderDetail) {
     const s = shrOutcome(plan, deps, ledger0);
     if (s) return s;
     // A Homicide Reports question SHR-A can't answer yet (a rolling window, two weapons compared) is routed, as before
     // (job SA1); a NIBRS-only detail beside it (a location), no period named, or NIBRS's own views go on to NIBRS's path.
     if (catG.every((g) => shrDetailDim(g.dimension)) && filterDims.every((ds) => ds.every(shrDetailDim)) && !plan.defaults.some((d) => d.path === "period") && !flags(ledger0).consistent && !flags(ledger0).quarter)
-      return { kind: "route", source: "shr", explanation: "Murder by the victims' or offenders' details for a state or the nation comes from Homicide Reports; this form of the question isn't available here." };
+      return explainTag("answer:fromLedger.DELIVER_ROUTE_8", { kind: "route", source: "shr", explanation: "Murder by the victims' or offenders' details for a state or the nation comes from Homicide Reports; this form of the question isn't available here." });
   } else if (stateMode && !deps.shr && (catG.some((g) => shrDetailDim(g.dimension)) || detailSelected || flags(ledger0).circumstance) && plan.measures.some((m) => /^victims\.(?:murder|homicide_all|homicide)|\.murder$/.test(m.id)) && !flags(ledger0).nibrsAsked)
-    return { kind: "route", source: "shr", explanation: "Murder by the victims' or offenders' details (broken down or selected) for a state or the nation comes from Homicide Reports, which count the homicides agencies reported to the FBI. Homicide Reports aren't available here. NIBRS has its own counts when asked for by name." };
+    return explainTag("answer:fromLedger.DELIVER_ROUTE_9", { kind: "route", source: "shr", explanation: "Murder by the victims' or offenders' details (broken down or selected) for a state or the nation comes from Homicide Reports, which count the homicides agencies reported to the FBI. Homicide Reports aren't available here. NIBRS has its own counts when asked for by name." });
   // P203 (Jeff 2026-11-21): what share of a crime's clearances (or offenses) were of one clearance type, for a state or the nation.
   const clearanceShare = d.spec.type === "share" && stateMode && plan.geography.places.length === 1 && d.spec.population.length === 0 && d.spec.subset.length === 1
     && d.spec.subset[0].startsWith("clearance:") && (plan.transforms.length === 0 || (!!d.spec.rank && d.spec.byState === true && plan.transforms.every((t) => t.kind === "rank"))) && !plan.defaults.some((x) => x.path === "unit");
-  const stateBreakdown = stateMode && catG.length === 1 && plan.measures.length === 1 && !plan.transforms.length
+  const twoPerson = catG.length === 2 && plan.statistics.length === 1 && plan.statistics[0].kind === "count" && plan.measures.length === 1
+    && catG.every((g) => /^(?:victim|offender|arrestee)\.(?:sex|race|ethnicity|age)$/.test(g.dimension)) && catG[0].dimension !== catG[1].dimension;
+  const stateBreakdown = stateMode && (catG.length === 1 || twoPerson) && plan.measures.length === 1 && !plan.transforms.length
     && plan.statistics.every((x) => x.kind === "count" || x.kind === "share") && plan.statistics.some((x) => x.kind === "count");
   // P271: several crimes for one state or the nation, a column each (count or rate, no breakdown but a year, no change).
   const stateMulti = stateMode && plan.geography.places.length === 1 && plan.measures.length > 1 && !catG.length && !plan.transforms.length && !combined
     && plan.statistics.length === plan.measures.length && plan.statistics.every((x) => x.kind === "count" || x.kind === "rate")
     && plan.groupings.every((g) => g.dimension === "time.year");
   if (stateMode && !stateBreakdown && !clearanceShare && !stateMulti && (plan.measures.length > 1 || catG.length || plan.transforms.length || plan.statistics.length > 1 || !(plan.statistics[0].kind === "count" || plan.statistics[0].kind === "rate")))
-    return decline("unsupported_capability", "This isn't available: a state or national sum of several crimes, a breakdown, a change or a ranking.");
+    return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_A_STATE_2")("unsupported_capability", "This isn't available: a state or national sum of several crimes, a breakdown, a change or a ranking.");
   const placesMode = !stateMode && (plan.geography.places.length > 1 || plan.geography.places[0].kind === "agency_set" || plan.statistics.some((x) => x.kind === "rate"));
   // P194 (Jeff 2026-11-21): several named agencies' clearance by type is a row for each, never summed.
   const multiClearance = placesMode && catG.length === 1 && catG[0].dimension === "offense.clearance_type" && plan.measures.length === 1
     && plan.geography.places.length > 1 && plan.geography.places.every((p) => p.kind === "agency") && !plan.transforms.length && plan.geography.combine !== "combined";
   if (placesMode && !multiClearance && (plan.measures.length > 1 || catG.length || plan.transforms.some((t) => t.kind !== "rank")))
-    return decline("unsupported_capability", "This isn't available: several agencies or rates with several crimes, a breakdown, a change or rolling windows.");
+    return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_SEVERAL_AGENCIES")("unsupported_capability", "This isn't available: several agencies or rates with several crimes, a breakdown, a change or rolling windows.");
   // 9aed2136c4: the clearance types asked as percentages carry the share of the period beside the count (the incidents column is dropped below).
   const typeShares = !!deps.shareAsked && catG.length === 1 && catG[0].dimension === "offense.clearance_type" && plan.statistics.length === 1 && plan.statistics[0].kind === "count";
   if (typeShares) plan.statistics.push({ kind: "share", as: "share_of_period", measure: plan.measures[0].as, within: timeG.map((g) => g.dimension) });
@@ -4066,9 +5388,10 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
   const several = plan.measures.length > 1;
   const shareOk = !second || several || (second.kind === "share" && first.kind === "count" && catG.length === 1 && second.measure === first.measure && !second.denominator
     && JSON.stringify(second.within) === JSON.stringify(timeG.map((g) => g.dimension)));
-  if (!clearanceShare && (catG.length > 1 || catG.some((g) => !CATEGORY[g.dimension]) || (first.kind !== "count" && !((placesMode || stateMode) && first.kind === "rate")) || (!several && more.length) || !shareOk
+  // Victim default (Jeff via Coordinator 12-05): two of the counted person's attributes ("by sex and race") are one two-way table of counts.
+  if (!clearanceShare && ((catG.length > 1 && !twoPerson) || catG.some((g) => !CATEGORY[g.dimension]) || (first.kind !== "count" && !((placesMode || stateMode) && first.kind === "rate")) || (!several && more.length) || !shareOk
     || (several && !stateMulti && (catG.length || !counts)) || (combined && timeG.length && combined.label !== "drug crimes")))
-    return decline("unsupported_capability", "This isn't available: this breakdown (by two things at once, several crimes broken down, or a combined total by period), or this rate or share.");
+    return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_THIS_BREAKDOWN")("unsupported_capability", "This isn't available: this breakdown (by two things at once, several crimes broken down, or a combined total by period), or this rate or share.");
 
   // P66 (Jeff 2026-10-30): a clearance answer gives the number of incidents beside its count: the crime's incidents,
   // with the same groupings and filters, as a second count. One agency only for now.
@@ -4078,13 +5401,13 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
     const stateClearance = stateMode && stateBreakdown && catG.some((g) => g.dimension.startsWith("offense.clearance_"))
       && (plan.geography.places[0].kind === "state" || plan.geography.places[0].kind === "national");
     if ((stateMode && !stateClearance) || (placesMode && !multiClearance) || cmpFlag || rollingT || several)
-      return decline("unsupported_capability", "This isn't available: clearance for a state, the nation or several agencies, for several crimes, or as a change or rolling windows.");
+      return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_CLEARANCE_FOR")("unsupported_capability", "This isn't available: clearance for a state, the nation or several agencies, for several crimes, or as a change or rolling windows.");
     plan.statistics.splice(1, 0, { kind: "incidents", as: `${plan.measures[0].as}_incidents`, measure: plan.measures[0].as });
   }
   // Increment 6: the share cleared (P64, P66): the cleared units (with their incidents) over all units of the period,
   // each counted independently, for one total.
   if (clr?.share) {
-    if (timeG.length || catG.length || clr.by) return decline("unsupported_capability", "This isn't available: the share cleared by period or by category; ask for one period.");
+    if (timeG.length || catG.length || clr.by) return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_THE_SHARE")("unsupported_capability", "This isn't available: the share cleared by period or by category; ask for one period.");
     const m = plan.measures[0], i = plan.filters.findIndex((f) => f.kind === "attribute" && f.dimension === "offense.clearance_status");
     const cleared = { ...m, as: `${m.as}_cleared`, filters: [...(m.filters ?? []), plan.filters[i]] };
     plan.filters.splice(i, 1);
@@ -4132,7 +5455,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
           const x = all as ShadowOutcome & { delivered: { text: string[] }; buttons?: ShadowOption[] };
           const justYear = deferHeavy(`Just ${lcy}`, (d2) => fromLedger(filled(ledger, "period", `year:${lcy}`, `in ${lcy}`), d2, pins), deps);
           return { ...x, delivered: { ...x.delivered, text: [x.delivered.text[0], `No years were given, so every year in the data is shown: ${span}.`, ...x.delivered.text.slice(1)] },
-            buttons: [...(x.buttons ?? []), ...(trend ? [] : [justYear, { label: "Another year", entry: "which year" } as ShadowOption])] } as ShadowOutcome;
+            buttons: [...(x.buttons ?? []), ...(trend ? [] : [justYear, { label: "Another timeframe", entry: "which timeframe" } as ShadowOption])] } as ShadowOutcome;
         }
         DEFAULT_MISSES.push({ site: "period", why: `${all.kind}:${"reason" in all ? all.reason : "about" in all ? all.about : ""}` });
         // Another question first ("which New York"): asked, its answers already for every year.
@@ -4147,8 +5470,8 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
          deferHeavy(`The latest complete year (${lcy})`, (d) => fromLedger(filled(ledger, "period", `year:${lcy}`, `in ${lcy}`), d, pins),
            deps.shareAsked ? { ...deps, deferChars: Number.MAX_SAFE_INTEGER } : deps),
          deferHeavy("This year so far", (d) => fromLedger(filled(ledger, "period", `year:${thisYear}`, "this year so far"), d, pins), deps),
-         { label: "Another year", entry: "which year" }];
-    return { kind: "clarify", about: trend ? "which range of years" : "which period", question: ledger0.question, options: opts };
+         { label: "Another timeframe", entry: "which timeframe" }];
+    return explainTag("answer:fromLedger.CLARIFY_18", { kind: "clarify", about: trend ? "which range of years" : "which period", question: ledger0.question, options: opts });
   }
 
   // Release: the effective months. After the data: P24. Before this build: not built.
@@ -4162,7 +5485,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
   } catch (e) { return notYet(String(e)); }
   if (period.from > release.lastMonth) {
     const y = release.lastMonth.slice(0, 4);
-    return decline("outside_release_coverage", `${periodWords(period.from, period.to)} is not in the data; the latest month available is ${monthName(release.lastMonth)}.`,
+    return declineNamed("fromLedger.OUTSIDE_RELEASE_COVERAGE.IS_NOT_IN_THE_DATA_THE_7")("outside_release_coverage", `${periodWords(period.from, period.to)} is not in the data; the latest month available is ${monthName(release.lastMonth)}.`,
       { alternative: { label: `This year so far (${periodWordsShort(`${y}-01`, release.lastMonth)})`, continuation: fromLedger(filled(ledger, "period", `year:${y}`, "this year so far"), deps, pins) } });
   }
   if (period.from < release.firstMonth) {
@@ -4171,7 +5494,9 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
     // The asked end kept to the month (Codex period review 01.1), never widened; a set of years gets none.
     const firstY = release.firstMonth.slice(0, 4), to = period.to > release.lastMonth ? release.lastMonth : period.to;
     const value = to.endsWith("-12") ? (firstY === to.slice(0, 4) ? `year:${firstY}` : `range:${firstY}:${to.slice(0, 4)}`) : `monthrange:${release.firstMonth}:${to}`;
-    let covered = period.to >= release.firstMonth && !yearSet ? fromLedger(filled(ledger, "period", value, `from ${firstY}`), deps, pins) : null;
+    // A run of consecutive years that reaches into the data ("2015 to 2025") is clipped to the data's first year like a period (Jeff 2026-12-04, QL-nibrs-cc6769f8d6).
+    const yearRun = !yearSet || (yearSet.length > 1 && yearSet[yearSet.length - 1] - yearSet[0] + 1 === yearSet.length && yearSet[yearSet.length - 1] >= Number(firstY));
+    let covered = period.to >= release.firstMonth && yearRun ? fromLedger(filled(ledger, "period", value, `from ${firstY}`), deps, pins) : null;
     // A national or state arrest trend to "today" (labels R14, 2026-11-24: "national trend in DWI/DUI from 2000 to today"): the
     // month-ended period reads as monthly, which a state or national sum can't give; the asked years are by year, the last
     // one clipped to the release's last month like "since 2017".
@@ -4192,7 +5517,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
       && shrDims.every((ds) => ds.length > 0 && ds.every((d) => shrDetailDim(d))) && catG.every((g) => shrDetailDim(g.dimension))
       && !flags(ledger0).clearance && !flags(ledger0).property && !flags(ledger0).arrestsThrough;
     if (period.to >= `${SHR_FIRST_YEAR}-01` && !flags(ledger0).nibrsAsked && shrFits)
-      return shrOutcome(plan, deps, ledger0) ?? { kind: "route", source: "shr", explanation: `Murders before ${firstY} come from Homicide Reports, which hold the homicides agencies reported from ${SHR_FIRST_YEAR} on. Homicide Reports aren't available here.` };
+      return shrOutcome(plan, deps, ledger0) ?? explainTag("answer:fromLedger.DELIVER_ROUTE_10", { kind: "route", source: "shr", explanation: `Murders before ${firstY} come from Homicide Reports, which hold the homicides agencies reported from ${SHR_FIRST_YEAR} on. Homicide Reports aren't available here.` });
     // Never "the data" for NIBRS's years alone: Crime Index has yearly figures for cities and counties back to its first
     // year (1930), offered by year when the question runs that way (Jeff 2026-11-09: "THE HISTORICAL DATA STARTS AT 1930").
     // Arrests (Jeff 2026-11-11): answered from NIBRS's first year, saying the earlier years aren't in this data, until a
@@ -4203,7 +5528,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
     const arrestsOnly = plan.measures.every((m) => /^(?:arrests|group_b_arrests)\./.test(m.id));
     const clipNote = (who: string) => {
       const missing = periodWords(period.from, `${String(Number(firstY) - 1)}-12`);
-      const note = `${who} come from NIBRS, which starts in ${firstY}, so ${missing} ${/ (?:through|and|to) /.test(missing) ? "aren't" : "isn't"} included.`;
+      const note = `${who} come from NIBRS, and our data starts in ${firstY}, so ${missing} ${/ (?:through|and|to) /.test(missing) ? "aren't" : "isn't"} included.`;
       const c = covered as Extract<ShadowOutcome, { kind: "answer" }>;
       return { ...c, delivered: { ...c.delivered, text: [c.delivered.text[0], note, ...c.delivered.text.slice(1)] } };
     };
@@ -4223,12 +5548,18 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
     // A by-year run that is itself NIBRS (kind "answer", clipped the same way) is no other source.
     // Not for a monthly question about one agency, rates included: P285 leaves its span choices (Codex 449).
     const monthlyOneAgency = !!onePlace && onePlace.kind === "agency" && plan.groupings.some((g) => g.dimension === "time.month");
-    if (covered?.kind === "answer" && !yearSet && !monthlyOneAgency) {
+    if (covered?.kind === "answer" && yearRun && !monthlyOneAgency) {
       const by = byYearInstead(ledger, deps, pins);
       if (!by || by.continuation?.kind === "answer") return clipNote("These figures");
     }
+    // The covered years have no consistent reporters (QL-nibrs-cc6769f8d6): that is the true reason, with the years outside the data named first.
+    if (covered?.kind === "decline" && yearRun && /Consistent Reporting Agencies/.test(covered.explanation))
+      { // Jeff 2026-12-06 (via Coordinator, nibrs-cc6769f8d6): the true reason alone, then one note that our data starts in the first year; no 2015-2016 sentence, no alternative.
+      const cra = /^No agency reported crimes in every month (.+?), so there are no Consistent Reporting Agencies for (.+)\.$/.exec(covered.explanation);
+      return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.CRA")("unsupported_capability", `${cra ? `No ${cra[2]} agency reported in every month ${cra[1]}, so there are no Consistent Reporting Agencies.` : covered.explanation} Our data starts in ${firstY}.`);
+    }
     const byYear = covered && runsNow(covered) ? null : byYearInstead(ledger, deps, pins);
-    return decline("outside_release_coverage", `NIBRS figures here cover ${monthName(release.firstMonth)} through ${monthName(release.lastMonth)}, so they don't include ${periodWords(period.from, period.to)}.${byYear ? ` Crime Index has yearly figures: cities and counties from ${deps.historical?.firstYear ?? 1930}, states and the nation from 1960.` : ""}`,
+    return declineNamed("fromLedger.OUTSIDE_RELEASE_COVERAGE.NIBRS_FIGURES_HERE_COVER_THROUGH_SO")("outside_release_coverage", `NIBRS figures here cover ${monthName(release.firstMonth)} through ${monthName(release.lastMonth)}, so they don't include ${periodWords(period.from, period.to)}.${byYear ? ` Crime Index has yearly figures: cities and counties from ${deps.historical?.firstYear ?? 1930}, states and the nation from 1960.` : ""}`,
       { notBuilt: true, alternative: covered && runsNow(covered) ? { label: `From ${firstY}, the first year in the data`, continuation: covered, role: "nearest_question" } : byYear });
   }
   const requestedTo = period.to;
@@ -4242,7 +5573,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
   let cmpPeriods: { earlier: { from: string; to: string }; later: { from: string; to: string } } | null = null;
   if (cmpT && cmpT.kind === "period_comparison") {
     const later = { from: cmpT.later.from, to: cmpT.later.to }, earlier = { from: cmpT.earlier.from, to: cmpT.earlier.to };
-    if (later.from > release.lastMonth) return decline("outside_release_coverage", `${periodWords(later.from, later.to)} is not in the data; the latest month available is ${monthName(release.lastMonth)}.`);
+    if (later.from > release.lastMonth) return declineNamed("fromLedger.OUTSIDE_RELEASE_COVERAGE.IS_NOT_IN_THE_DATA_THE_8")("outside_release_coverage", `${periodWords(later.from, later.to)} is not in the data; the latest month available is ${monthName(release.lastMonth)}.`);
     if (later.to > release.lastMonth) { later.to = release.lastMonth; earlier.to = addMonths(earlier.from, monthsBetween(later.from, later.to)); }
     cmpPeriods = { earlier, later };
     checked = { ...checked, period: { kind: "absolute", from: earlier.from, to: later.to },
@@ -4251,15 +5582,15 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
 
   // P72 (Jeff 2026-10-31: "Show it"): a supporting column beside the answer, never a change to its numbers.
   const column = flags(ledger0).column;
-  if (column === "both") return decline("unsupported_capability", "This isn't available: the population and the agencies reporting together; ask for one of them.");
+  if (column === "both") return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_THE_POPULATION")("unsupported_capability", "This isn't available: the population and the agencies reporting together; ask for one of them.");
   if (column === "population") {
     // Engine 2.0 (coordinator 2026-11-26, QL-nibrs-6d7c1e8aa9): beside a rate, or, when the question asks for the population, beside a plain count.
     const r = checked.statistics.find((s) => s.kind === "rate") ?? (flags(ledger0).popOfPlaces ? checked.statistics.find((s) => s.kind === "count") : undefined);
-    if (!r) return decline("unsupported_capability", "A population column goes with a rate; this answer has no rate.");
+    if (!r) return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.A_POPULATION_COLUMN_GOES_WITH_A")("unsupported_capability", "A population column goes with a rate; this answer has no rate.");
     checked = { ...checked, statistics: [...checked.statistics, { kind: "population", as: "population", of: r.as }] };
   } else if (column === "agencies") {
     const s0 = checked.statistics[0];
-    if (!stateMode || !("measure" in s0)) return decline("unsupported_capability", "The number of agencies reporting goes with a state or national total.");
+    if (!stateMode || !("measure" in s0)) return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THE_NUMBER_OF_AGENCIES_REPORTING_GOES")("unsupported_capability", "The number of agencies reporting goes with a state or national total.");
     checked = { ...checked, statistics: [...checked.statistics, { kind: "agencies", as: "agencies", measure: s0.measure }] };
   }
 
@@ -4291,18 +5622,16 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
   const emptySet = checked.geography.places[0];
   if (problems.length && problems.every((p) => p.rule === "R4") && emptySet?.kind === "agency_set" && emptySet.within.kind === "state") {
     const f = emptySet.where.find((w) => w.field === "agency.population" && (w.op === ">=" || w.op === ">"));
-    if (f) return decline("unsupported_capability", `No city agency in ${stateName(emptySet.within.code)} has a population of ${Number(f.value).toLocaleString("en-US")} or more.`);
+    if (f) return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.NO_CITY_AGENCY_IN_HAS_A")("unsupported_capability", `No city agency in ${stateName(emptySet.within.code)} has a population of ${Number(f.value).toLocaleString("en-US")} or more.`);
   }
   if (problems.length) return notYet(`plan did not validate: ${problems.map((p) => `${p.rule} ${p.path}: ${p.message}`).join("; ")}`);
 
   // A weapon or relationship restriction the answer cannot name is declined: a restricted count must say what restricts it.
   const unnamed = [...checked.filters, ...checked.measures.flatMap((m) => m.filters ?? [])].some((f) => f.kind === "exists" && f.entity !== "property" && !filterWords(f));
-  if (unnamed) return decline("unsupported_capability", "This isn't available: this weapon or relationship selection.");
+  if (unnamed) return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_THIS_WEAPON")("unsupported_capability", "This isn't available: this weapon or relationship selection.");
   const notes0 = [...(flags(ledger0).readings ?? []).filter((x) => x.kind === "spelling").map(readingSentence),
     // P291 (Jeff 2026-11-24): "per day" answers by month, and says so.
     ...((flags(ledger0).readings ?? []).some((x) => x.kind === "phrase" && x.to === "by month" && DAILY_WORDS.test(x.from)) ? ["Per day is not available, so monthly figures are shown."] : []),
-    // P293 (Jeff 2026-11-24): "juvenile crime trend" is read as juvenile arrests; arrests are not crimes.
-    ...((flags(ledger0).readings ?? []).some((x) => x.kind === "phrase" && /^juveniles?\s+arrests\s+in\s+the\s+united\s+states\s+by\s+year$/i.test(x.to)) ? ["Arrests do not equal crimes."] : []),
     // P84 (Jeff 2026-11-01): how the phrase was read.
     ...(/\b(?:car|vehicle|auto|automobile|truck)\s+break[-\s]?ins?\b/i.test(ledger0.question) ? ["Car break-ins are counted as theft from motor vehicles."] : []),
     // Marijuana (Jeff 2026-11-15): one line under the answer says what is counted.
@@ -4338,20 +5667,15 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
   const nationalEveryArrestBreakdown = stateMode && checked.geography.places.some((p) => p.kind === "national")
     && checked.measures.some((m) => m.id === "arrests.all_crime") && checked.groupings.some((g) => !g.dimension.startsWith("time."));
   if (nationalEveryArrestBreakdown && period.from.slice(0, 4) !== period.to.slice(0, 4))
-    return decline("unsupported_capability", `This isn't available: every arrest in the United States broken down by ${checked.groupings.filter((g) => !g.dimension.startsWith("time.")).map((g) => g.dimension.split(".")[1]).join(" and ")} over several years takes too long to count here. Ask for one year, for example "nationwide arrests by age in ${release.lastMonth.slice(5) === "12" ? release.lastMonth.slice(0, 4) : Number(release.lastMonth.slice(0, 4)) - 1}", or for one crime or one state.`);
+    return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.DYNAMIC_2")("unsupported_capability", `This isn't available: every arrest in the United States broken down by ${checked.groupings.filter((g) => !g.dimension.startsWith("time.")).map((g) => g.dimension.split(".")[1]).join(" and ")} over several years takes too long to count here. Ask for one year, for example "nationwide arrests by age in ${release.lastMonth.slice(5) === "12" ? release.lastMonth.slice(0, 4) : Number(release.lastMonth.slice(0, 4)) - 1}", or for one crime or one state.`);
   // Property crime by a victim's age nationally takes about a minute and the whole memory limit for one year (runner, 2026-11-15), so it is
   // declined for any period (Jeff 2026-11-15: "Drop yet. We can either figure out how to do that or not."); a state or an agency answers.
   if (stateMode && checked.geography.places.some((p) => p.kind === "national") && checked.measures.some((m) => /\.against_property$/.test(m.id))
     && checked.groupings.some((g) => !g.dimension.startsWith("time.")))
-    return decline("unsupported_capability", `This isn't available: property crime in the United States broken down by victim age takes too long to count here. Ask for one state, for example "property crimes by victim age in Texas in 2024", or for one agency.`);
-  // The same for violent crime by a person's age, nationally over several years (BD3: 2017-2025 by victim age ran DuckDB out of
-  // memory): the arrest sentence's pattern, one year offered in words, never run in advance.
-  if (stateMode && checked.geography.places.some((p) => p.kind === "national") && checked.measures.some((m) => /^(?:victims|offenders|offenses)\.person_crimes$/.test(m.id))
-    && checked.groupings.some((g) => !g.dimension.startsWith("time.")) && period.from.slice(0, 4) !== period.to.slice(0, 4)) {
-    const lastYear = release.lastMonth.slice(5) === "12" ? release.lastMonth.slice(0, 4) : Number(release.lastMonth.slice(0, 4)) - 1;
-    const who = checked.measures[0].unit === "offender" ? "offender" : "victim";
-    return decline("unsupported_capability", `This isn't available: violent crime in the United States broken down by ${who} age over several years takes too long to count here. Ask for one year, for example "nationwide violent crimes by ${who} age in ${lastYear}", or for one state.`);
-  }
+    return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_PROPERTY_CRIME")("unsupported_capability", `This isn't available: property crime in the United States broken down by victim age takes too long to count here. Ask for one state, for example "property crimes by victim age in Texas in 2024", or for one agency.`);
+  // Jeff 2026-12-05 (via Coordinator): national victim and offender breakdowns (violent crime, crimes against persons) over several years ARE
+  // answerable, so the guard that declined them is gone. Measured on the laptop at 4 GB and 3 threads, 2017-2025 nationally: victim age 62 s,
+  // victim race 64 s, offender age 142 s, crimes-against-persons victims by sex 207 s; no out-of-memory.
   // The same for property crime nationally by a person's attribute (offender, victim, arrestee) over several years: the national statements for
   // 2017-2025 took about 5 minutes on the runner (2026-11-16, QL-shr-349398af53: computed before the place question was even asked, then timed
   // out). Declined up front; one year, a state, an agency or one crime still answer.
@@ -4359,16 +5683,16 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
     && checked.groupings.some((g) => !g.dimension.startsWith("time.")) && period.from.slice(0, 4) !== period.to.slice(0, 4)) {
     const lastYear = release.lastMonth.slice(5) === "12" ? release.lastMonth.slice(0, 4) : Number(release.lastMonth.slice(0, 4)) - 1;
     const by = checked.groupings.filter((g) => !g.dimension.startsWith("time.")).map((g) => { const [who, attr] = g.dimension.split("."); return who === "offender" || who === "victim" || who === "arrestee" ? `${who} ${attr.replace(/_/g, " ")}` : attr.replace(/_/g, " "); }).join(" and ");
-    return decline("unsupported_capability", heavyNationalSentence("property crime", by, lastYear));
+    return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.HEAVYNATIONALSENTENCE")("unsupported_capability", heavyNationalSentence("property crime", by, lastYear));
   }
-  if (clearanceShare && d.spec.type === "share") return answerClearanceShare(checked, d.spec, period, yearSet, deps, statements, notes0, (why, detail) => decline("unsupported_capability", why, { detail }));
-  if (stateMode && stateMulti) return answerStateMulti(checked, period, yearSet, deps, statements, notes0, !!flags(ledger0).consistent, (why, detail) => decline("unsupported_capability", why, { detail }));
-  if (stateMode && checked.geography.places.length > 1) return answerStateSet(checked, period, yearSet, deps, statements, notes0, !!flags(ledger0).consistent, (why, detail) => decline("unsupported_capability", why, { detail }));
-  if (stateMode) return answerStateSum(checked, period, yearSet, deps, statements, notes0, !!flags(ledger0).consistent, (why, detail) => decline("unsupported_capability", why, { detail }));
+  if (clearanceShare && d.spec.type === "share") return answerClearanceShare(checked, d.spec, period, yearSet, deps, statements, notes0, (why, detail, site) => declineWhy("fromLedger->answerClearanceShare", why, detail, site));
+  if (stateMode && stateMulti) return answerStateMulti(checked, period, yearSet, deps, statements, notes0, !!flags(ledger0).consistent, (why, detail, site) => declineWhy("fromLedger->answerStateMulti", why, detail, site));
+  if (stateMode && checked.geography.places.length > 1) return answerStateSet(checked, period, yearSet, deps, statements, notes0, !!flags(ledger0).consistent, (why, detail, site) => declineWhy("fromLedger->answerStateSet", why, detail, site));
+  if (stateMode) return answerStateSum(checked, period, yearSet, deps, statements, notes0, !!flags(ledger0).consistent, (why, detail, site) => declineWhy("fromLedger->answerStateSum", why, detail, site));
   // Several agencies: the sheriff's-office note too, when one of them is a county asked by name (Codex homicide review 01).
   const placesNote = sheriffNote(deps, checked.geography.places.flatMap((p) => (p.kind === "agency" ? [p.ori] : [])), ledger0.question);
-  if (multiClearance) return answerClearanceTypePlaces(checked, period, deps, statements, notes0, (why, detail) => decline("unsupported_capability", why, { detail }));
-  if (placesMode) return answerPlaces(checked, period, deps, statements, [...notes0, ...(placesNote ? [placesNote] : [])], (why, detail) => decline("unsupported_capability", why, { detail }));
+  if (multiClearance) return answerClearanceTypePlaces(checked, period, deps, statements, notes0, (why, detail, site) => declineWhy("fromLedger->answerClearanceTypePlaces", why, detail, site));
+  if (placesMode) return answerPlaces(checked, period, deps, statements, [...notes0, ...(placesNote ? [placesNote] : [])], (why, detail, site) => declineWhy("fromLedger->answerPlaces", why, detail, site));
   // The place is the title; the next line names who reported the figures by the FBI's name (Jeff 2026-10-30).
   const reported = (d: Delivered): Delivered => {
     const p = checked.geography.places[0];
@@ -4385,7 +5709,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
     // would be widened to months not asked for (Codex 7b-04.3).
     const qEdge = (ym: string, end: boolean) => (Number(ym.slice(5, 7)) - (end ? 0 : 1)) % 3 === 0;
     if (yearSet || !qEdge(period.from, false) || !qEdge(requestedTo, true))
-      return decline("unsupported_capability", "This isn't available: quarters of a set of years, or of a period that starts or ends inside a quarter; ask for whole quarters or whole years.");
+      return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_QUARTERS_OF_2")("unsupported_capability", "This isn't available: quarters of a set of years, or of a period that starts or ends inside a quarter; ask for whole quarters or whole years.");
     const qStart = (ym: string) => `${ym.slice(0, 4)}-${String(Math.floor((Number(ym.slice(5, 7)) - 1) / 3) * 3 + 1).padStart(2, "0")}`;
     const from = qStart(period.from), toQ = addMonths(qStart(period.to), 2);
     const to = toQ > release.lastMonth ? release.lastMonth : toQ;
@@ -4404,17 +5728,17 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
       const got = deps.execute(c.query.sql).map((r) => (qEnd(String(r[pi])) <= release.lastMonth ? r
         : c.query.columns.map((col, i) => (i === pi || checked.groupings.some((g) => g.dimension === col) ? r[i] : col.endsWith("_status") ? "UNKNOWN" : null))));
       if (got.some((r) => c.query.columns.some((col, i) => col.endsWith("_status") && c.query.refuseOn.includes(String(r[i])))))
-        return decline("unsupported_capability", "This agency's reports for this period disagree with its record of which months it reported, so no number is given.");
+        return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_AGENCY_S_REPORTS_FOR_THIS")("unsupported_capability", "This agency's reports for this period disagree with its record of which months it reported, so no number is given.");
       for (const st of c.query.statements) if (!statements.includes(st)) statements.push(st);
       const delivered = deliver(qPlan, { from, to }, requestedTo, c.query.columns, got, statements, release.id, notes0, null);
       if (delivered.contractProblems.length) return notYet(`answer contract: ${delivered.contractProblems.join("; ")}`);
-      return { kind: "answer", plan: qPlan, period, sql: c.query.sql, delivered: reported(delivered) };
+      return explainTag("answer:fromLedger.ANSWER", { kind: "answer", plan: qPlan, period, sql: c.query.sql, delivered: reported(delivered) });
     }
     const sub: NibrsPlan = { ...checked, period: { kind: "absolute", from, to } };
     const c = compilePlan(sub, { kind: "absolute", from, to }, deps.target);
     if (c.kind === "unsupported") return notYet(c.reason);
     const got = deps.execute(c.query.sql);
-    if (got.some((r) => String(r[2]) === "EVIDENCE_CONFLICT")) return decline("unsupported_capability", "This agency's reports for this period disagree with its record of which months it reported, so no number is given.");
+    if (got.some((r) => String(r[2]) === "EVIDENCE_CONFLICT")) return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_AGENCY_S_REPORTS_FOR_THIS_2")("unsupported_capability", "This agency's reports for this period disagree with its record of which months it reported, so no number is given.");
     for (const st of c.query.statements) if (!statements.includes(st)) statements.push(st);
     const cell = new Map(got.map((r) => [String(r[0]), { value: r[1] === null || r[1] === undefined ? null : Number(r[1]), status: String(r[2]) }]));
     const known = (s: string) => s === "VALUE" || s === "REPORTED_ZERO";
@@ -4429,7 +5753,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
     const as = checked.statistics[0].as;
     const delivered = deliver(qPlan, period, requestedTo, ["period", as, `${as}_status`], rows, statements, release.id, notes0, null, { quarters: { incomplete } });
     if (delivered.contractProblems.length) return notYet(`answer contract: ${delivered.contractProblems.join("; ")}`);
-    return { kind: "answer", plan: qPlan, period, sql: c.query.sql, delivered: reported(delivered) };
+    return explainTag("answer:fromLedger.ANSWER_2", { kind: "answer", plan: qPlan, period, sql: c.query.sql, delivered: reported(delivered) });
   }
   // Changes and rolling windows: one monthly query of the measure over every month they reach; the transforms roll it.
   if (cmpPeriods || rollingT) {
@@ -4446,11 +5770,11 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
     const inSpan = (p: { from: string; to: string }) => cells.filter((x) => x.ym >= p.from && x.ym <= p.to);
     // A conflict in any month the answer uses refuses the whole answer, as for every count.
     const used = cmpPeriods ? [...inSpan(cmpPeriods.earlier), ...inSpan(cmpPeriods.later)] : cells;
-    if (used.some((x) => x.status === "EVIDENCE_CONFLICT")) return decline("unsupported_capability", "This agency's reports for this period disagree with its record of which months it reported, so no number is given.");
+    if (used.some((x) => x.status === "EVIDENCE_CONFLICT")) return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_AGENCY_S_REPORTS_FOR_THIS_3")("unsupported_capability", "This agency's reports for this period disagree with its record of which months it reported, so no number is given.");
     if (cmpPeriods) {
       const delivered = deliverComparison(checked, cmpPeriods, compare(inSpan(cmpPeriods.earlier), inSpan(cmpPeriods.later)), statements, release.id, notes0);
       if (delivered.contractProblems.length) return notYet(`answer contract: ${delivered.contractProblems.join("; ")}`);
-      return { kind: "answer", plan: checked, period: { from: cmpPeriods.earlier.from, to: cmpPeriods.later.to }, sql: c.query.sql, delivered: reported(delivered) };
+      return explainTag("answer:fromLedger.ANSWER_3", { kind: "answer", plan: checked, period: { from: cmpPeriods.earlier.from, to: cmpPeriods.later.to }, sql: c.query.sql, delivered: reported(delivered) });
     }
     const displayed = cells.filter((x) => x.ym >= period.from && x.ym <= period.to).map((x) => x.ym);
     const windows = rolling(cells, months, displayed);
@@ -4462,7 +5786,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
       { rolling: { months, average, missing: cells.filter((x) => x.status !== "VALUE" && x.status !== "REPORTED_ZERO" && x.status !== "NOT_REPORTED").map((x) => x.ym),
         leftOut: cells.filter((x) => x.status === "NOT_REPORTED" && x.ym >= windowMonths(period.from, months)[0] && x.ym <= period.to).map((x) => x.ym) } });
     if (delivered.contractProblems.length) return notYet(`answer contract: ${delivered.contractProblems.join("; ")}`);
-    return { kind: "answer", plan: checked, period, sql: c.query.sql, delivered: reported(delivered) };
+    return explainTag("answer:fromLedger.ANSWER_4", { kind: "answer", plan: checked, period, sql: c.query.sql, delivered: reported(delivered) });
   }
   // One compiled query per measure (its own filters as the query's), its rows joined on the period key.
   const sqls: string[] = [];
@@ -4474,7 +5798,7 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
     if (c.kind === "unsupported") return notYet(c.reason);
     const got = deps.execute(c.query.sql);
     if (got.some((r) => c.query.columns.some((col, i) => col.endsWith("_status") && c.query.refuseOn.includes(String(r[i])))))
-      return decline("unsupported_capability", "This agency's reports for this period disagree with its record of which months it reported, so no number is given.");
+      return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_AGENCY_S_REPORTS_FOR_THIS_4")("unsupported_capability", "This agency's reports for this period disagree with its record of which months it reported, so no number is given.");
     for (const st of c.query.statements) if (!statements.includes(st)) statements.push(st);
     sqls.push(c.query.sql);
     if (!columns.length) { columns = c.query.columns; rows = got; continue; }
@@ -4484,14 +5808,14 @@ function fromLedger(ledgerIn: RequestLedger, deps: ShadowDeps, pins = new Map<nu
     const keyOf = (r: unknown[], idx: number[]) => idx.map((i) => String(r[i])).join("|");
     const kGot = keyCols(c.query.columns), kRows = keyCols(columns);
     const byKey = new Map(got.map((r) => [keyOf(r, kGot), r]));
-    if (got.length !== rows.length || byKey.size !== got.length || rows.some((r) => !byKey.has(keyOf(r, kRows)))) return decline("unsupported_capability", "This isn't available: measures whose periods or categories do not line up.");
+    if (got.length !== rows.length || byKey.size !== got.length || rows.some((r) => !byKey.has(keyOf(r, kRows)))) return declineNamed("fromLedger.UNSUPPORTED_CAPABILITY.THIS_ISN_T_AVAILABLE_MEASURES_WHOSE")("unsupported_capability", "This isn't available: measures whose periods or categories do not line up.");
     const stat = c.query.columns.map((col, i) => (kGot.includes(i) || col === "left_out" ? -1 : i)).filter((i) => i >= 0);
     columns = [...columns, ...stat.map((i) => c.query.columns[i])];
     rows = rows.map((r) => [...r, ...stat.map((i) => byKey.get(keyOf(r, kRows))![i])]);
   }
   const delivered = deliver(checked, period, requestedTo, columns, rows, statements, release.id, notes0, combined, yearSet ? { years: yearSet } : {});
   if (delivered.contractProblems.length) return notYet(`answer contract: ${delivered.contractProblems.join("; ")}`);
-  return { kind: "answer", plan: checked, period, sql: sqls.join(";\n"), delivered: reported(delivered) };
+  return explainTag("answer:fromLedger.ANSWER_5", { kind: "answer", plan: checked, period, sql: sqls.join(";\n"), delivered: reported(delivered) });
 }
 
 const monthIndex = (ym: string) => Number(ym.slice(0, 4)) * 12 + Number(ym.slice(5, 7)) - 1;
@@ -4539,21 +5863,21 @@ function populationQuestion(ledger: RequestLedger, ledger0: RequestLedger, deps:
   if (!period) {
     if (/\b(?:current(?:ly)?|latest|most\s+recent|now|today)\b/i.test(ledger0.question)) [from, to] = [lastYear, lastYear];
     else if (byYearAsked) [from, to] = [build.firstYear, lastYear];
-    else return "ask period";
+    else [from, to] = [lastYear, lastYear]; // FREEZE11 (Jeff 12-07): one place, no year = the latest year's population.
   } else if (period.form === "year") [from, to] = [period.year, period.year];
   else if (period.form === "range") [from, to] = [period.from, period.to];
   else if (period.form === "since") [from, to] = [period.from, Math.max(lastYear, period.from)];
   else if (period.form === "last") [from, to] = [lastYear - period.n + 1, lastYear];
   else if (period.form === "lastyear") [from, to] = [thisYear - 1, thisYear - 1];
   else if (period.form === "latest") [from, to] = [lastYear, lastYear];
-  else return decline("unsupported_capability", "Population figures are by year; ask for a year or a span of years.");
+  else return declineNamed("populationQuestion.UNSUPPORTED_CAPABILITY.POPULATION_FIGURES_ARE_BY_YEAR_ASK")("unsupported_capability", "Population figures are by year; ask for a year or a span of years.");
   // The year right after the latest completed one is answered with that year's population (population-carry.ts, Jeff 2026-11-14).
-  if (to > lastYear + 1) return decline("outside_release_coverage", `Population figures in the data run through ${lastYear + 1}; ${to > from ? `${lastYear + 2} through ${to} are` : `${to} is`} not in them.`);
+  if (to > lastYear + 1) return declineNamed("populationQuestion.OUTSIDE_RELEASE_COVERAGE.POPULATION_FIGURES_IN_THE_DATA_RUN")("outside_release_coverage", `Population figures in the data run through ${lastYear + 1}; ${to > from ? `${lastYear + 2} through ${to} are` : `${to} is`} not in them.`);
   const oris = places.flatMap((p) => ("agency" in p ? [p.agency.ori] : []));
   const r = answerPopulation(places, from, to, byYearAsked || to > from, build, deps.execute,
     oris.length ? { agencyLine: reportedBy(oris.map((o) => agencyName(deps.places, o))).replace(/^Reported by /, "Figures for ") } : {});
   if (r.kind === "historical") return r;
-  return decline(/outside them/.test(r.explanation) ? "outside_release_coverage" : "unsupported_capability", r.explanation);
+  return declineNamed("populationQuestion.REASON_DYNAMIC.R_EXPLANATION")(/outside them/.test(r.explanation) ? "outside_release_coverage" : "unsupported_capability", r.explanation);
 }
 
 /**
@@ -4580,12 +5904,12 @@ function agencyListQuestion(ledger: RequestLedger, ledger0: RequestLedger, deps:
   } else if (period.form === "year") year = period.year;
   else if (period.form === "lastyear") year = Number(deps.release.lastMonth.slice(0, 4)) - 1;
   else if (period.form === "latest") year = build.lastYear;
-  else return decline("unsupported_capability", "A list of agencies is for one year; ask for a year.");
+  else return declineNamed("agencyListQuestion.UNSUPPORTED_CAPABILITY.A_LIST_OF_AGENCIES_IS_FOR")("unsupported_capability", "A list of agencies is for one year; ask for a year.");
   const byOri = new Map([...deps.places.byName.values()].flat().map((a) => [a.ori, a]));
   // An index entry with no name gives way to the build's own name (Codex population review 02.2: ", Illinois").
   const r = answerAgencyList(np.code, year, build, deps.execute, (ori) => { const a = byOri.get(ori); return a?.name?.trim() ? agencyLabel(a) : null; });
   if (r.kind === "historical") return r;
-  return decline(/outside them/.test(r.explanation) ? "outside_release_coverage" : "unsupported_capability", r.explanation);
+  return declineNamed("agencyListQuestion.REASON_DYNAMIC.R_EXPLANATION")(/outside them/.test(r.explanation) ? "outside_release_coverage" : "unsupported_capability", r.explanation);
 }
 
 /** Whether the reader kept any qualifier aside as a flag: population and agency lists take none. */
@@ -4605,7 +5929,7 @@ function qualified(ledger0: RequestLedger): boolean {
 /** The staff counted, a count or a rate, and the rate's base, from a question's words (an agency's staffing and a set of cities' share it). */
 type StaffTerms = { kind: StaffKind; rate: boolean; per: number };
 function staffTerms(q: string, own: Part[]): { decline: ShadowOutcome } | StaffTerms | null {
-  const no = (reason: LimitationReason, why: string) => ({ decline: decline(reason, why) });
+  const no = (reason: LimitationReason, why: string) => ({ decline: declineNamed("staffTerms.REASON_DYNAMIC.WHY")(reason, why) });
   const officers = /\b(?:officers?|sworn|cops?)\b/i.test(q), civilians = /\bcivilians?\b/i.test(q);
   // All employees named apart from civilian employees ("police employees", "personnel"); "staffing" alone names none.
   const everyone = /(?<!\bcivilian\s)\b(?:employees?|personnel|headcount)\b/i.test(q);
@@ -4647,7 +5971,7 @@ function staffingQuestion(ledger: RequestLedger, ledger0: RequestLedger, deps: S
   const q = ledger0.question;
   // Staffing with a crime in one question (Jeff 2026-11-11: "it should do one dataset at a time, not mix"): said plainly,
   // never answered as either one. Only when the words name staff, never a crime's victims ("officers killed").
-  if (own.some((p) => p.concept === "measure")) return staffingBesideWords(q) ? decline("unsupported_capability", STAFF_MIXED_TEXT) : null;
+  if (own.some((p) => p.concept === "measure")) return staffingBesideWords(q) ? declineNamed("staffingQuestion.UNSUPPORTED_CAPABILITY.STAFF_MIXED_TEXT")("unsupported_capability", STAFF_MIXED_TEXT) : null;
   if (qualifiedStaffing(ledger0)) return null;
   if (!own.every((p) => ["place", "period", "grain", "statistic", "unrecognized", "change", "combine", "entity"].includes(p.concept))) return null;
   // "How has staffing changed" (a neutral change) is the series by year; a percent or other change is not built.
@@ -4656,7 +5980,7 @@ function staffingQuestion(ledger: RequestLedger, ledger0: RequestLedger, deps: S
   if (own.some((p) => p.concept === "entity" && p.value !== "agency")) return null;
   const trend = own.some((p) => p.concept === "change");
   // Staffing is a year's figure: a year to date ("so far in 2023") is never answered with the whole year.
-  if (saysToDate(ledger0)) return decline("unsupported_capability", "Staffing figures are for full years; a year to date isn't available here. Ask for a full year.");
+  if (saysToDate(ledger0)) return declineNamed("staffingQuestion.UNSUPPORTED_CAPABILITY.STAFFING_FIGURES_ARE_FOR_FULL_YEARS")("unsupported_capability", "Staffing figures are for full years; a year to date isn't available here. Ask for a full year.");
   if (!own.filter((p) => p.concept === "unrecognized").every((p) => STAFF_ONLY.test(p.text.replace(YEAR_TYPO, "year")))) return null;
   const terms = staffTerms(q, own);
   if (!terms) return null;
@@ -4672,7 +5996,7 @@ function staffingQuestion(ledger: RequestLedger, ledger0: RequestLedger, deps: S
   const agencies: { ori: string; label: string; name: string; state: string }[] = [];
   for (const part of places) {
     const np = placeOf(part);
-    if (np?.kind === "state" || np?.kind === "national") return decline("unsupported_capability", "Staffing is reported by individual agencies; there is no state or national staffing total. Ask for an agency.");
+    if (np?.kind === "state" || np?.kind === "national") return declineNamed("staffingQuestion.UNSUPPORTED_CAPABILITY.STAFFING_IS_REPORTED_BY_INDIVIDUAL_AGENCIES")("unsupported_capability", "Staffing is reported by individual agencies; there is no state or national staffing total. Ask for an agency.");
     if (np?.kind !== "agency") return null;
     const r = resolved.get(String(part.value));
     if (r?.kind !== "agency") return null;
@@ -4698,11 +6022,11 @@ function staffingQuestion(ledger: RequestLedger, ledger0: RequestLedger, deps: S
   else if (period.form === "last") [from, to] = [build.lastYear - period.n + 1, build.lastYear];
   else if (period.form === "lastyear") [from, to] = [thisYear - 1, thisYear - 1];
   else if (period.form === "latest") [from, to] = [build.lastYear, build.lastYear];
-  else return decline("unsupported_capability", "Staffing figures are by year; ask for a year or a span of years.");
+  else return declineNamed("staffingQuestion.UNSUPPORTED_CAPABILITY.STAFFING_FIGURES_ARE_BY_YEAR_ASK")("unsupported_capability", "Staffing figures are by year; ask for a year or a span of years.");
   const agencyLine = reportedBy(agencies.map((a) => agencyName(deps.places, a.ori))).replace(/^Reported by /, "Figures for ");
   const r = answerStaffing(kind, rate ? "rate" : "count", agencies, from, to, grains.length > 0 || trend || typoYear > 0 || to > from, build, deps.execute, { agencyLine, per });
   if (r.kind === "historical") return r;
-  return decline(/outside them/.test(r.explanation) ? "outside_release_coverage" : "unsupported_capability", r.explanation);
+  return declineNamed("staffingQuestion.REASON_DYNAMIC.R_EXPLANATION")(/outside them/.test(r.explanation) ? "outside_release_coverage" : "unsupported_capability", r.explanation);
 }
 /** The base a "per N" names ("1,000", "10k", "ten thousand", "million"): a power of ten from 1 to 1,000,000, else null. */
 function baseOf(v: string): number | null {

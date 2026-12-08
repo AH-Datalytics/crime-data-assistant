@@ -15,6 +15,7 @@
  *              largest by population)
  */
 import { NOT_YET } from "./wording";
+import { explainTag } from "./explain";
 import type { NibrsPlan } from "../nibrs-plan/plan";
 import { agencyPopulationSql, compilePlan } from "../nibrs-plan/compile";
 import { combineMonths, rankAgencies, rate, rollup, truncatedTieSentence, type Cell, type MonthCell } from "../nibrs-plan/transforms";
@@ -27,14 +28,14 @@ import { agencySubject, rateNoun, rateSentence, seriesTitle, titleTimeframe } fr
 
 const andList = (xs: string[]) => (xs.length > 2 ? `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}` : xs.join(" and "));
 
-type Decline = (explanation: string, detail?: string) => ShadowOutcome;
+type Decline = (explanation: string, detail?: string, site?: string) => ShadowOutcome;
 const knownMonths = (cells: MonthCell[]) => cells.filter((c) => c.status === "VALUE" || c.status === "REPORTED_ZERO").length;
 
 export function answerPlaces(plan: NibrsPlan, period: { from: string; to: string }, deps: ShadowDeps, statements: AnswerStatement[], readings: string[], decline: Decline): ShadowOutcome {
   // P72: the population a rate divides by may stand beside it, a supporting column.
   const popStat = plan.statistics.find((s) => s.kind === "population");
   const st = plan.statistics.filter((s) => s !== popStat)[0];
-  if (plan.statistics.length !== (popStat ? 2 : 1) || (st.kind !== "count" && st.kind !== "rate")) return decline("This isn't available: this statistic for several agencies.");
+  if (plan.statistics.length !== (popStat ? 2 : 1) || (st.kind !== "count" && st.kind !== "rate")) return decline("This isn't available: this statistic for several agencies.", undefined, "places-answer.S1");
   const isRate = st.kind === "rate";
   const yearG = plan.groupings.some((g) => g.dimension === "time.year");
   const geoG = plan.groupings.find((g) => g.dimension.startsWith("geo."));
@@ -45,14 +46,14 @@ export function answerPlaces(plan: NibrsPlan, period: { from: string; to: string
   const monthMode = !isRate && !popStat && !!geoG && !yearG && plan.groupings.length === 2 && plan.groupings.some((g) => g.dimension === "time.month")
     && plan.geography.places.length > 1 && plan.geography.combine !== "combined" && plan.geography.places.every((p) => p.kind === "agency") && !plan.transforms.length;
   if (!monthRate && !monthMode && (plan.groupings.some((g) => !g.dimension.startsWith("geo.") && g.dimension !== "time.year") || (geoG && yearG)))
-    return decline("This isn't available: several agencies by month, by year or by category.");
+    return decline("This isn't available: several agencies by month, by year or by category.", undefined, "places-answer.S2");
   // A set of years ("2019 and 2023") is those years only, each its own row; never the years between (Codex 02.1).
   const yearSet = plan.period.kind === "years" ? [...plan.period.years].sort((a, b) => a - b) : null;
-  if (yearSet && !yearG) return decline("This isn't available: separate years for several agencies or a ranking; ask for each year, or by year.");
+  if (yearSet && !yearG) return decline("This isn't available: separate years for several agencies or a ranking; ask for each year, or by year.", undefined, "places-answer.S3");
   const years = yearSet ?? Array.from({ length: Number(period.to.slice(0, 4)) - Number(period.from.slice(0, 4)) + 1 }, (_, i) => Number(period.from.slice(0, 4)) + i);
-  if (isRate && years.length > 1 && !yearG && !monthRate) return decline("This isn't available: a rate over several years without \"by year\" (each year has its own population).");
+  if (isRate && years.length > 1 && !yearG && !monthRate) return decline("This isn't available: a rate over several years without \"by year\" (each year has its own population).", undefined, "places-answer.S4");
   const rankT = plan.transforms.find((t) => t.kind === "rank");
-  if (popStat && rankT) return decline("This isn't available: a population column beside a ranking.");
+  if (popStat && rankT) return decline("This isn't available: a population column beside a ranking.", undefined, "places-answer.S5");
   const set = plan.geography.places[0].kind === "agency_set" ? plan.geography.places[0] : null;
   const root = deps.target.root;
 
@@ -62,7 +63,7 @@ export function answerPlaces(plan: NibrsPlan, period: { from: string; to: string
   // Capability state-city-list: city agencies with no FBI population on file can't be tested against a population filter; counted, said in a note.
   let noPopCount = 0;
   if (set) {
-    if (set.within.kind !== "state") return decline("This isn't available: this set of agencies.");
+    if (set.within.kind !== "state") return decline("This isn't available: this set of agencies.", undefined, "places-answer.S6");
     // "Over 50,000" is the spec's ">" and "at least" its ">="; both are a population floor here (a strict ">" had been skipped, ranking every agency).
     const floor = set.where.find((w) => w.field === "agency.population" && (w.op === ">=" || w.op === ">"));
     const strict = floor?.op === ">";
@@ -71,11 +72,11 @@ export function answerPlaces(plan: NibrsPlan, period: { from: string; to: string
     const all = rows.map((r) => { const name = agencyName(deps.places, String(r[0])); return { ori: String(r[0]), label: name, name, population: r[2] === null ? null : Number(r[2]) }; });
     if (floor) noPopCount = all.filter((a) => !a.population).length;
     agencies = all.filter((a) => !floor || (strict ? (a.population ?? 0) > Number(floor.value) : (a.population ?? 0) >= Number(floor.value)));
-    if (!agencies.length && floor) return decline(`No city agency in ${stateName(set.within.code)} has a population of ${fmt(Number(floor.value))} or more${noPopCount ? ` (${noPopCount} ${noPopCount === 1 ? "agency has" : "agencies have"} no FBI population on file)` : ""}.`);
+    if (!agencies.length && floor) return decline(`No city agency in ${stateName(set.within.code)} has a population of ${fmt(Number(floor.value))} or more${noPopCount ? ` (${noPopCount} ${noPopCount === 1 ? "agency has" : "agencies have"} no FBI population on file)` : ""}.`, undefined, "places-answer.S7");
   } else {
     agencies = plan.geography.places.map((p) => (p.kind === "agency" ? { ori: p.ori, label: p.label, name: agencyName(deps.places, p.ori), population: null } : { ori: "", label: "", name: "", population: null }));
   }
-  if (!agencies.length) return decline("No city agency in this place meets the conditions.");
+  if (!agencies.length) return decline("No city agency in this place meets the conditions.", undefined, "places-answer.S8");
   const oris = agencies.map((a) => a.ori);
   const pops = new Map<string, number | null>();
   for (const r of deps.execute(agencyPopulationSql(root, { oris }, years))) pops.set(`${r[0]}|${r[1]}`, r[2] === null ? null : Number(r[2]));
@@ -85,7 +86,7 @@ export function answerPlaces(plan: NibrsPlan, period: { from: string; to: string
   const sub: NibrsPlan = { ...plan, measures: [{ ...m, filters: undefined }], filters: [...plan.filters, ...(m.filters ?? [])], transforms: [],
     groupings: [{ dimension: "time.month", unknown: "visible", absent: "show" }], statistics: [{ kind: "count", as: "n", measure: m.as }] };
   const c = compilePlan(sub, { kind: "absolute", ...period }, { ...deps.target, agencies: oris });
-  if (c.kind === "unsupported") return decline(NOT_YET, c.reason);
+  if (c.kind === "unsupported") return decline(NOT_YET, c.reason, "places-answer.S9");
   for (const s of c.query.statements) if (!statements.includes(s)) statements.push(s);
   const byOri = new Map<string, MonthCell[]>(oris.map((o) => [o, []]));
   const inYears = (ym: string) => !yearSet || yearSet.includes(Number(ym.slice(0, 4)));
@@ -93,7 +94,7 @@ export function answerPlaces(plan: NibrsPlan, period: { from: string; to: string
   // A conflict refuses the answer (D6), a ranking included: it is never read as a month not reported (Codex 02.2).
   if ([...byOri.values()].some((cells) => cells.some((x) => x.status === "EVIDENCE_CONFLICT")))
     return decline(set ? "One agency's reports for this period disagree with its record of which months it reported, so no ranking is given."
-      : "This agency's reports for this period disagree with its record of which months it reported, so no number is given.");
+      : "This agency's reports for this period disagree with its record of which months it reported, so no number is given.", undefined, "places-answer.S10");
 
   const what = measureWords(plan);
   const Header = `${what[0].toUpperCase()}${what.slice(1)}`;
@@ -165,7 +166,7 @@ export function answerPlaces(plan: NibrsPlan, period: { from: string; to: string
       ranked.map((a) => ({ key: a.label, value: a.value, status: "VALUE" })), lines, statements, deps.release.id, readings);
     return done(plan, period, c.query.sql, delivered, decline);
   }
-  if (set) return decline("This isn't available: a set of agencies without a ranking.");
+  if (set) return decline("This isn't available: a set of agencies without a ranking.", undefined, "places-answer.S11");
 
   // P96: one agency's rate for each month, over the FBI's population for that month's year; never annualized.
   if (monthRate) {
@@ -190,7 +191,7 @@ export function answerPlaces(plan: NibrsPlan, period: { from: string; to: string
     return done(plan, period, c.query.sql, delivered, decline);
   }
   // One agency's values by year. Several agencies by year (combined or not) come later (Codex 02 re-check A).
-  if (yearG && agencies.length > 1) return decline("This isn't available: several agencies by year; ask for each year, or each agency.");
+  if (yearG && agencies.length > 1) return decline("This isn't available: several agencies by year; ask for each year, or each agency.", undefined, "places-answer.S12");
   if (yearG) {
     const a = agencies[0], cells = byOri.get(a.ori) ?? [];
     const rows = years.map((y) => {
@@ -255,8 +256,8 @@ export function answerPlaces(plan: NibrsPlan, period: { from: string; to: string
 }
 
 function done(plan: NibrsPlan, period: { from: string; to: string }, sql: string, delivered: ReturnType<typeof deliverTable>, decline: Decline): ShadowOutcome {
-  if (delivered.contractProblems.length) return decline(NOT_YET, `answer contract: ${delivered.contractProblems.join("; ")}`);
-  return { kind: "answer", plan, period, sql, delivered };
+  if (delivered.contractProblems.length) return decline(NOT_YET, `answer contract: ${delivered.contractProblems.join("; ")}`, "places-answer.S13");
+  return explainTag("places-answer:done.ANSWER", { kind: "answer", plan, period, sql, delivered });
 }
 
 export { monthName };

@@ -10,6 +10,7 @@
  * agency's sum by clearance type.
  */
 import type { NibrsPlan } from "../nibrs-plan/plan";
+import { explainTag } from "./explain";
 import { compilePlan, NO_CATEGORY } from "../nibrs-plan/compile";
 import { ANSWER_STATEMENTS, type AnswerStatement } from "../nibrs-plan/result";
 import { deliverTable, measureWords, periodWords } from "./deliver";
@@ -18,7 +19,7 @@ import { titleTimeframe } from "./headline";
 import { NOT_YET } from "./wording";
 import type { ShadowDeps, ShadowOutcome } from "./answer";
 
-type Decline = (explanation: string, detail?: string) => ShadowOutcome;
+type Decline = (explanation: string, detail?: string, site?: string) => ShadowOutcome;
 const EXCEPTIONAL = ["A", "B", "C", "D", "E"];
 const list = (xs: string[]) => xs.map((x) => `'${x.replace(/'/g, "''")}'`).join(", ");
 const andList = (xs: string[]) => (xs.length > 2 ? `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}` : xs.join(" and "));
@@ -28,17 +29,17 @@ export function answerClearanceTypePlaces(plan: NibrsPlan, period: { from: strin
   const agencies = plan.geography.places.flatMap((p) => (p.kind === "agency" ? [{ ori: p.ori, label: p.label }] : []));
   const m = plan.measures[0];
   if (plan.filters.some((f) => f.kind === "attribute" && f.dimension.startsWith("offense.clearance_")))
-    return decline("This isn't available: clearance by type for several agencies with a clearance condition. Ask for each agency, or without the condition.");
+    return decline("This isn't available: clearance by type for several agencies with a clearance condition. Ask for each agency, or without the condition.", undefined, "clearance-places.S1");
   if (agencies.length < 2 || agencies.length !== plan.geography.places.length || plan.measures.length !== 1 || plan.groupings.some((g) => g.dimension !== "geo.place" && g.dimension !== "offense.clearance_type")
     || plan.transforms.length)
-    return decline("This isn't available: this form of clearance for several agencies.");
-  if (period.from.slice(0, 4) !== period.to.slice(0, 4)) return decline("This isn't available: clearance by type for several agencies over several years. Ask for one year.");
+    return decline("This isn't available: this form of clearance for several agencies.", undefined, "clearance-places.S2");
+  if (period.from.slice(0, 4) !== period.to.slice(0, 4)) return decline("This isn't available: clearance by type for several agencies over several years. Ask for one year.", undefined, "clearance-places.S3");
   const oris = agencies.map((a) => a.ori);
   const sub: NibrsPlan = { ...plan, measures: [{ ...m, filters: undefined }], filters: [...plan.filters, ...(m.filters ?? [])], transforms: [],
     groupings: [{ dimension: "time.month", unknown: "visible", absent: "show" }, { dimension: "offense.clearance_type", unknown: "visible", absent: "show" }],
     statistics: [{ kind: "count", as: "n", measure: m.as }] };
   const c = compilePlan(sub, { kind: "absolute", ...period }, { ...deps.target, agencies: oris });
-  if (c.kind === "unsupported") return decline(NOT_YET, c.reason);
+  if (c.kind === "unsupported") return decline(NOT_YET, c.reason, "clearance-places.S4");
   // (The table shows the types as columns, so the plan has no clearance grouping and the two clearance statements are said below as lines.)
   // The months each agency reported and its sums by clearance type (the grid is evaluated once).
   const both = deps.execute(`WITH g AS MATERIALIZED (${c.query.sql}),
@@ -78,8 +79,8 @@ export function answerClearanceTypePlaces(plan: NibrsPlan, period: { from: strin
     [{ as: "arrest", header: "Cleared by arrest", cells: agencies.map((a) => cell(a.ori, (by) => by.get("arrest") ?? 0)) },
       { as: "exceptional", header: "Cleared by exceptional means", cells: agencies.map((a) => cell(a.ori, (by) => EXCEPTIONAL.reduce((n, k) => n + (by.get(k) ?? 0), 0))) },
       { as: "none", header: "Not cleared", cells: agencies.map((a) => cell(a.ori, (by) => by.get("none") ?? 0)) }]);
-  if (delivered.contractProblems.length) return decline(NOT_YET, `answer contract: ${delivered.contractProblems.join("; ")}`);
+  if (delivered.contractProblems.length) return decline(NOT_YET, `answer contract: ${delivered.contractProblems.join("; ")}`, "clearance-places.S5");
   const text = [...lines, "Source: NIBRS."];
   void list;
-  return { kind: "answer", plan: plan2, period, sql: c.query.sql, delivered: { ...delivered, text, headline: text[0] } };
+  return explainTag("clearance-places:answerClearanceTypePlaces.ANSWER", { kind: "answer", plan: plan2, period, sql: c.query.sql, delivered: { ...delivered, text, headline: text[0] } });
 }

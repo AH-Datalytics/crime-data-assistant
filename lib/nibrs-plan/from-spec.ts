@@ -12,7 +12,7 @@
  */
 import type { RequestLedger } from "../request-accounting";
 import { GROUP_B, MEASURE_CODES, PERSON_CODES, type NibrsSpec, type NPeriod, type NPlace } from "../nibrs-question-types";
-import { COMMERCIAL_LOCATION_CODES } from "../nibrs-codes";
+import { ARMED_WEAPON_CODES, COMMERCIAL_LOCATION_CODES, KNOWN_RELATIONSHIP_CODES } from "../nibrs-codes";
 import type { AttributeFilter, CountingUnit, Filter, Grouping, MeasureSpec, NibrsPlan, PartBinding, PartRef, Period, Place, Statistic, Transform } from "./plan";
 import { PLAN_VERSION } from "./plan";
 import { isTrendWord } from "./validate";
@@ -28,6 +28,7 @@ export type AdapterResult =
   | { kind: "unmapped"; reason: string };
 
 const FIREARM = ["11", "11A", "12", "12A", "13", "13A", "14", "14A", "15", "15A"];
+const ARMED_WEAPONS = ARMED_WEAPON_CODES;
 const DV: Record<string, string[]> = {
   intimate_partner: ["SE", "CS", "BG", "XS", "XR", "HR"],
   // P82 and D20: family or household includes the stepsibling, foster parent, foster child and cohabitant relationships.
@@ -114,13 +115,15 @@ export function filterFor(value: string, unit: CountingUnit): Filter | null {
     // "Juvenile crime" is an offender's age (Jeff 2026-11-15), the incident's offender: a count of offenses or incidents names no person of its own.
     case "age": return val !== "Under 18" ? null : ["victim", "offender", "arrestee", "group_b_arrest"].includes(ent) ? onEntity(person, attr(`${person}.age`, [1, 17], "between"))
       : { kind: "exists", scope: "incident", entity: "offender", where: [attr("offender.age", [1, 17], "between")] };
-    case "weapon": return { kind: "exists", scope: ent === "arrestee" ? "arrestee" : ent, entity: "offense_weapon", where: [attr("offense_weapon.weapon", val === "firearm" ? FIREARM : [val])] };
+    // An incident with more than one victim: the incident's victim count, counted over all victims recorded on the incident.
+    case "victims": return val === "multiple" && ent === "incident" ? { kind: "exists", scope: "incident", entity: "victim", where: [attr("victim.victim_count", ["2+"])] } : null;
+    case "weapon": return { kind: "exists", scope: ent === "arrestee" ? "arrestee" : ent, entity: "offense_weapon", where: [attr("offense_weapon.weapon", val === "firearm" ? FIREARM : val === "armed" ? ARMED_WEAPONS : [val])] };
     case "location": return onEntity("offense", attr("offense.location_type", val === "commercial" ? COMMERCIAL_LOCATION_CODES : [val]));
     // Counting property, the loss type applies to the counted segments; counting anything else, to the incident.
     case "loss": return ent === "property" ? attr("property.loss_type", [val]) : { kind: "exists", scope: "incident", entity: "property", attribution: "incident_level_only", where: [attr("property.loss_type", [val])] };
     case "drug": return { kind: "exists", scope: "incident", entity: "property_drug", attribution: "incident_level_only", where: [attr("property_drug.drug_type", [val])] };
     case "dv": return DV[val] ? { kind: "exists", scope: "victim", entity: "victim_offender", where: [attr("victim_offender.relationship", DV[val])] } : null;
-    case "relationship": return { kind: "exists", scope: "victim", entity: "victim_offender", where: [attr("victim_offender.relationship", [val])] };
+    case "relationship": return { kind: "exists", scope: "victim", entity: "victim_offender", where: [attr("victim_offender.relationship", val === "known" ? KNOWN_RELATIONSHIP_CODES : [val])] };
     case "circumstance": return { kind: "exists", scope: "victim", entity: "victim_circumstance", where: [attr("victim_circumstance.circumstance", val.split("+"))] };
     case "bias": return { kind: "exists", scope: "offense", entity: "offense_bias", where: [attr("offense_bias.bias", val === "lgbtq" ? ["41", "42", "43", "45", "71", "72"] : [val])] };
     case "clearance":
@@ -240,7 +243,13 @@ export function planFromSpec(spec: NibrsSpec, ledger: RequestLedger, deps: Adapt
       const clearanceDim = spec.dim === "clearance-type" || spec.dim === "clearance-method";
       // "Violent crime" by a victim's or offender's age counts NIBRS crimes against persons for that person (Jeff 2026-11-15).
       const explicit = spec.unit === "offenders" ? "offender" : spec.unit === "victims" ? "victim" : undefined;
-      const whose = spec.measure === "violent_crime" && (!spec.unit || explicit) ? (spec.dim === "age" ? (explicit ?? "victim") : /^(victim|offender)-age$/.exec(spec.dim)?.[1]) : undefined;
+      // Jeff 2026-12-05: a plain "violent crime" by age is the four offenses like every other axis; crimes against persons only when
+      // the question says so (the reader's own person_crimes measure) or gives an age threshold (a filter, handled in answer.ts).
+      const whose: "victim" | "offender" | undefined = undefined;
+      // "by victim age" / "by offender age" names the counted person itself.
+      const ageWhose = spec.measure === "violent_crime" && !spec.unit ? (spec.dim === "age" ? "victim" : /^(victim|offender)-age$/.exec(spec.dim)?.[1]) : undefined;
+      if (ageWhose) spec = { ...spec, unit: ageWhose === "victim" ? "victims" : "offenders" };
+      void explicit;
       if (whose) spec = { ...spec, measure: "person_crimes", unit: whose === "victim" ? "victims" : "offenders" };
       // The Property button on a victim-age question: victims of NIBRS crimes against property by their age (Jeff 2026-11-15).
       const propertyAge = !whose && spec.measure === "property_crime" && (!spec.unit || spec.unit === "victims") && (spec.dim === "age" || spec.dim === "victim-age");
@@ -282,6 +291,13 @@ export function planFromSpec(spec: NibrsSpec, ledger: RequestLedger, deps: Adapt
       if (!g) return { kind: "unmapped", reason: `breakdown ${spec.dim} has no plan form` };
       groupings.push(g);
       statistics.push({ kind: "count", as: "count", measure: spec.measure });
+      if (spec.dim2) {
+        // A two-way table of the counted person's attributes: counts only, no share.
+        const g2 = groupingFor(spec.dim2, unit);
+        if (!g2) return { kind: "unmapped", reason: `breakdown ${spec.dim2} has no plan form` };
+        groupings.push(g2);
+        break;
+      }
       statistics.push({ kind: "share", as: "share", measure: spec.measure, within: yearCols ? ["time.year"] : spec.byMonth ? ["time.month"] : [] });
       break;
     }
@@ -393,7 +409,11 @@ export function planFromSpec(spec: NibrsSpec, ledger: RequestLedger, deps: Adapt
       }
       case "rolling": { const i = ti("rolling"); return i >= 0 ? `transforms[${i}]` : null; }
       case "filter": case "clearance-reason": return filterPath.get(v) ?? null;
-      case "breakdown": { const i = gi((g) => !g.dimension.startsWith("time.") && !g.dimension.startsWith("geo.")); return i >= 0 ? `groupings[${i}]` : null; }
+      case "breakdown": {
+        // Two person attributes ("by sex and race"): each part is its own grouping.
+        const named = spec.type === "breakdown" && spec.dim2 ? gi((g) => g.dimension.split(".").pop() === v) : -1;
+        if (named >= 0) return `groupings[${named}]`;
+        const i = gi((g) => !g.dimension.startsWith("time.") && !g.dimension.startsWith("geo.")); return i >= 0 ? `groupings[${i}]` : null; }
       case "statistic": {
         const want = ["rate", "per100k", "percapita"].includes(v) ? "rate" : v === "average_value" ? "ratio" : "count";
         const i = si((s) => s.kind === want);
@@ -401,7 +421,13 @@ export function planFromSpec(spec: NibrsSpec, ledger: RequestLedger, deps: Adapt
       }
       case "share": { const i = si((s) => s.kind === "share" || s.kind === "ratio"); return i >= 0 ? `statistics[${i}]` : null; }
       case "clearance": {
-        if (v === "rate") { const i = si((s) => s.kind === "ratio"); return i >= 0 ? `statistics[${i}]` : null; }
+        if (v === "rate") {
+          const i = si((s) => s.kind === "ratio");
+          if (i >= 0) return `statistics[${i}]`;
+          // "Clearance rates by arrest versus exceptional means" (Jeff 2026-11-25 label, 2026-12-04): the breakdown's share column is each method's rate.
+          const g = gi((x) => x.dimension === "offense.clearance_type" || x.dimension === "offense.clearance_method");
+          return g >= 0 && si((s) => s.kind === "share") >= 0 ? `groupings[${g}]` : null;
+        }
         const i = plan.measures.findIndex((m) => /cleared/.test(m.id));
         if (i >= 0) return `measures[${i}]`;
         const g = gi((x) => x.dimension === "offense.clearance_type" || x.dimension === "offense.clearance_method");

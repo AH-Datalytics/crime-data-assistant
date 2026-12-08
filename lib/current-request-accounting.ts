@@ -33,22 +33,22 @@ const monthNo = (name: string) => {
 /* ------------------------------------------------------------------ wording ------------------------------------- */
 
 export const CURRENT_CAN_ANSWER =
-  "Current Trends answers monthly and yearly counts of seven reported offenses (murder, rape, robbery, aggravated assault, burglary, theft and motor vehicle theft), per-100,000 rates for an agency, 12-month rolling totals, changes between two periods and comparisons with similar-sized cities, for a city or county agency, a state's sample agencies or the national sample.";
+  "Current Trends answers monthly and yearly counts of seven reported offenses (murder, rape, robbery, aggravated assault, burglary, theft and motor vehicle theft), per-100,000 rates for an agency, 12-month rolling totals, changes between two periods and comparisons with similar-sized cities, for a city or county agency, a state's sample agencies or Current Trends nationally.";
 
 const notTracked = (what: string, pointer = "") => (text: string) =>
   `Current Trends doesn't track ${what}, so I can't apply "${text.trim()}"${pointer ? `; ${pointer}` : ""}. I haven't answered with a number that leaves it out.`;
 const declined = (reason: string) => (text: string) => `I can't apply "${text.trim()}": ${reason} I haven't answered with a number that leaves it out.`;
 
-const PEOPLE = notTracked("victims, offenders, juveniles or their age, sex or race", "the NIBRS tab records them");
-const WEAPONS = notTracked("weapons", "the NIBRS and Homicide Reports tabs record them");
-const ARRESTS = notTracked("arrests", "the NIBRS tab records them");
-const CLEARANCE = notTracked("clearances", "the Historical tab has yearly clearance rates");
+const PEOPLE = notTracked("victims, offenders, juveniles or their age, sex or race", "NIBRS records them");
+const WEAPONS = notTracked("weapons", "NIBRS and SHR record them");
+const ARRESTS = notTracked("arrests", "NIBRS records them");
+const CLEARANCE = notTracked("clearances", "the Historical Library has yearly clearance rates");
 const COURT = notTracked("court outcomes (prosecutions, convictions or sentences); it counts offenses reported to police");
 const SUBCITY = notTracked("anything below a city or county agency (ZIP codes, neighborhoods, districts, wards or beats)");
-const OTHER_OFFENSE = notTracked("that offense; it counts only murder, rape, robbery, aggravated assault, burglary, theft and motor vehicle theft", "the NIBRS tab covers more offenses");
+const OTHER_OFFENSE = notTracked("that offense; it counts only murder, rape, robbery, aggravated assault, burglary, theft and motor vehicle theft", "NIBRS covers more offenses");
 const DAILY = notTracked("daily figures; it has monthly counts");
 // Option 3 batch 1 (P339): where an offense happened is not tracked here; NIBRS records location types.
-const LOCATION = notTracked("where offenses happened (location types)", "the NIBRS tab records location types");
+const LOCATION = notTracked("where offenses happened (location types)", "NIBRS records location types");
 const OVERDOSE = notTracked("overdose deaths; drug offenses are not an overdose-death count");
 const IMMIGRATION = notTracked("immigration or citizenship status");
 
@@ -103,7 +103,7 @@ const RULES: Rule[] = [
   { concept: "other-offense", pattern: R(String.raw`\bcyber[-\s]?crimes?\b|\bshoplifting\b|\bcarjack(?:ing|ings|ed)?\b|\bdomestic(?:\s+violence)?\b|\bhate\s+crimes?\b|\bdui\b|\bdwi\b|\bdrunk\s+driving\b|\bdrugs?(?:[-\s]related)?(?:\s+(?:crimes?|offenses?))?\b|\bnarcotics?\b|\bfraud\b|\bidentity\s+theft\b|\barsons?\b|\bsimple\s+assaults?\b|\bhuman\s+trafficking\b|\bvandalism\b|\bgangs?(?:[-\s]related)?\b`), state: "not-recorded", explanation: OTHER_OFFENSE },
   // An index to a base year (the retired state-index path): not a supported type; state rates are on Historical.
   { concept: "index", pattern: R(String.raw`\b(?:indexed?|indexing)\s+(?:to|on)\s+(?:a\s+)?(?:baseline\s+(?:of\s+)?)?${YEAR}\b|\bindexed\b|\bbaseline(?:\s+year)?\b`), state: "not-interpreted",
-    explanation: declined("an index to a base year isn't one of the question types here; ask for the counts directly. National and state rates are on the Historical tab.") },
+    explanation: declined("an index to a base year isn't one of the question types here; ask for the counts directly. National and state rates are in the Historical Library.") },
   { concept: "phase-unsupported", pattern: R(String.raw`\b(?:early|mid|late)[-\s]?(?:(?:19|20)\d0'?s|${YEAR}s?)\b|\b(?:the\s+)?(?:19|20)\d0'?s\b`), state: "not-interpreted",
     explanation: declined("I can't turn that into specific years; please give the years (for example \"from 2024 to 2025\").") },
   // ---- rolling windows and months (before the year rules) ----

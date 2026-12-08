@@ -119,7 +119,7 @@ export function recognizeAgencyPeriodRanking(question: string): AgencyPeriodRank
     return { kind: "unsupported", explanation: `I can rank between 1 and ${MAX_COUNT} agencies here, and that asks for ${form.count}. Ask for a number in that range and I can build the ranking.` };
   }
   if (form.startYear < NIBRS_FIRST_YEAR) {
-    return { kind: "unsupported", explanation: `NIBRS figures start in ${NIBRS_FIRST_YEAR}, and that period starts in ${form.startYear}. Ask for a period from ${NIBRS_FIRST_YEAR} on and I can build the ranking.` };
+    return { kind: "unsupported", explanation: `Our NIBRS data starts in ${NIBRS_FIRST_YEAR}, and that period starts in ${form.startYear}. Ask for a period from ${NIBRS_FIRST_YEAR} on and I can build the ranking.` };
   }
   if (form.endYear !== null && form.endYear < form.startYear) {
     return { kind: "unsupported", explanation: `That period ends (${form.endYear}) before it starts (${form.startYear}). Give the years in order and I can build the ranking.` };

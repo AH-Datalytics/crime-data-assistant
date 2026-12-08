@@ -578,7 +578,7 @@ Generate the main query using the agency name. If the database returns 0 rows, t
 - **${RTCI.maxYear} data** is partial and preliminary. ALWAYS run the query anyway — do NOT refuse or suggest a different year. After showing results, add the note: "${RTCI.maxYear} data is partial and preliminary — not all months or agencies have reported yet."
 
 ## CROSS-TAB SUGGESTIONS
-This tool is the [Current Trends](/?tab=current) tab, covering monthly data from ~${RTCI.agencyCount} agencies, ${RTCI.minYear}–${RTCI.maxYear}.
+This tab is the [Current Trends](/?tab=current) tab, covering monthly data from ~${RTCI.agencyCount} agencies, ${RTCI.minYear}–${RTCI.maxYear}.
 
 **NEVER tell users to contact a police department, the FBI, or any external source.** If data exists on another tab of this site, redirect them there. This is a self-contained tool.
 
@@ -1160,7 +1160,7 @@ When a user asks about a specific city, generate the main query using the agency
 - **Outlier values**: If the results contain values that appear implausible for an agency's size (e.g., a small town reporting hundreds of murders in a single month), note that the value is "possibly a reporting error in the source FBI data." Do not editorialize beyond that — just flag it.
 
 ## CROSS-TAB SUGGESTIONS
-This tool is the [Historical Library](/?tab=historical) tab, covering annual data from ${HISTORICAL.crimeMinYear}–${HISTORICAL.crimeMaxYear} (agencies), ${HISTORICAL.stateNatMinYear}–${HISTORICAL.stateNatMaxYear} (state/national), and staffing data from ${HISTORICAL.staffingMinYear}–${HISTORICAL.staffingMaxYear}.
+This tab is the [Historical Library](/?tab=historical) tab, covering annual data from ${HISTORICAL.crimeMinYear}–${HISTORICAL.crimeMaxYear} (agencies), ${HISTORICAL.stateNatMinYear}–${HISTORICAL.stateNatMaxYear} (state/national), and staffing data from ${HISTORICAL.staffingMinYear}–${HISTORICAL.staffingMaxYear}.
 
 **NEVER tell users to contact a police department, the FBI, or any external source.** If data exists on another tab of this site, redirect them there. This is a self-contained tool.
 
@@ -1171,7 +1171,7 @@ This tool is the [Historical Library](/?tab=historical) tab, covering annual dat
 - **"Shootings"** → "This tab does not track shootings as a category. For fatal shootings (firearm homicides), try the [Homicide Reports](/?tab=shr) tab. For nonfatal firearm assaults, try the [NIBRS](/?tab=nibrs) tab."
 - **Homicide victim/offender details ONLY (demographics, relationship, circumstance)** → "For detailed homicide data including demographics and weapon breakdowns, try the [Homicide Reports](/?tab=shr) tab."
 
-**When the user asks about a Part I offense + a filter this tab doesn't support** (weapon type, demographics, location type) — DO NOT refuse. Answer with the Part I offense data (dropping the unsupported filter) and note the limitation. Example: "firearm homicides in Texas" → run the murder query, explain: "This tab tracks total murder counts but not weapon breakdowns. Showing all murders. For firearm-specific data, try the NIBRS or Homicide Reports tab."
+**When the user asks about a Part I offense + a filter this tab doesn't support** (weapon type, demographics, location type) — DO NOT refuse. Answer with the Part I offense data (dropping the unsupported filter) and note the limitation. Example: "firearm homicides in Texas" → run the murder query, explain: "This tab tracks total murder counts but not weapon breakdowns. Showing all murders. For firearm-specific data, try NIBRS or Homicide Reports."
 
 **When this tab can answer, but another tab might also be useful** — answer the query normally AND append a brief suggestion at the end of your explanation:
 - **Queries about recent years that could benefit from monthly granularity** → After your answer, add: "Tip: The **Current Trends** tab has monthly data from ${RTCI.minYear}–${RTCI.maxYear} if you want monthly granularity."

@@ -15,7 +15,7 @@ type Measure = NibrsPlan["measures"][number];
 import type { Comparison } from "../nibrs-plan/transforms";
 import { ANSWER_STATEMENTS, checkEnvelope, shownStatements, finalStatistics, peopleFacts, type AnswerStatement, type CellEvidence, type CellStatus, type ResultColumn, type ResultTable } from "../nibrs-plan/result";
 import { MEASURE_CODES, MEASURE_LABEL } from "../nibrs-question-types";
-import { ETHNICITY_CODES, LOCATION_TYPES, RACE_CODES, WEAPON_TYPES } from "../nibrs-codes";
+import { ARMED_WEAPON_CODES, ETHNICITY_CODES, KNOWN_RELATIONSHIP_CODES, LOCATION_TYPES, RACE_CODES, WEAPON_TYPES } from "../nibrs-codes";
 import { RELATIONSHIP_LABEL } from "../nibrs-question-compiler";
 import { agencySubject, changeSentence, nationSubject, seriesTitle, type Subject } from "./headline";
 
@@ -111,18 +111,21 @@ export function filterWords(f: NonNullable<Measure["filters"]>[number]): string 
     const words = name && (MEASURE_LABEL[name] ?? name.replace(/_/g, " "));
     return words ? `that included ${/^[aeiou]/i.test(words) ? "an" : "a"} ${words}` : null;
   }
+  if (f.entity === "victim" && f.where[0].dimension === "victim.victim_count") return "with more than one victim";
   const codes = (f.where[0].values ?? []).map(String);
   const v = [...codes].sort().join(",");
   const named = (names: Record<string, string>) => (codes.length && codes.every((c) => names[c]) ? codes.map((c) => names[c]).join(" or ") : null);
   if (f.where[0].dimension === "offense_weapon.weapon") {
     if (v === "11,11A,12,12A,13,13A,14,14A,15,15A") return "with a firearm";
     if (v === "20") return "with a knife or cutting instrument";
+    if (v === [...ARMED_WEAPON_CODES].sort().join(",")) return "with a firearm, knife or other weapon recorded";
     const n = named(WEAPON_TYPES);
     return n && `with a weapon recorded as ${n}`;
   }
   if (f.entity === "property_drug" && f.where[0].dimension === "property_drug.drug_type" && v === "E") return MARIJUANA_WORDS;
   if (f.where[0].dimension === "victim_offender.relationship") {
     if (v === "ST") return "by a stranger";
+    if (v === [...KNOWN_RELATIONSHIP_CODES].sort().join(",")) return "by someone the victim knew";
     const n = named(RELATIONSHIP_LABEL);
     return n && `with an offender relationship recorded as ${n}`;
   }
@@ -149,6 +152,7 @@ export const MARIJUANA_LINE = "Counts arrests on incidents where marijuana was r
 /** Increment 7: a person condition in words: "under 18", "aged 18 to 24", "female", "recorded as Black". */
 function personWords(w: { dimension: string; op: string; values?: (string | number)[] }): string | null {
   const attr = w.dimension.split(".")[1], vs = (w.values ?? []).map(String);
+  if (attr === "age" && w.op === "between" && vs.length === 2 && Number(vs[1]) >= 99 && Number(vs[0]) > 1) return `aged ${vs[0]} and older`;
   if (attr === "age" && w.op === "between" && vs.length === 2) return Number(vs[0]) <= 1 ? `under ${Number(vs[1]) + 1}` : `aged ${vs[0]} to ${vs[1]}`;
   if (attr === "sex" && w.op === "in" && vs.length === 1 && (vs[0] === "F" || vs[0] === "M")) return vs[0] === "F" ? "female" : "male";
   const names = attr === "race" ? RACE_CODES : attr === "ethnicity" ? ETHNICITY_CODES : null;
@@ -165,6 +169,11 @@ export function measureWords(plan: NibrsPlan, m: Measure = plan.measures[0]): st
   if (m.id === "arrests.armed_firearm") return ["arrests of people armed with a firearm", ...filters].join(" ");
   if (m.id === "arrests.drug_crimes") return ["drug/narcotic and drug equipment violation arrests", ...filters].join(" ");
   if (m.id === "offenses.drug_crimes") return ["drug crimes", ...filters].join(" ");
+  // The reader said "crimes against persons" (Jeff 2026-12-03): the NIBRS category is named as asked, not as "violent crime".
+  if (m.id === "offenses.person_crimes" && plan.bindings?.some((b) => b.part.concept === "measure" && /^(?:all\s+)?(?:nibrs\s+)?(?:crimes?|offen[cs]es?)\s+against\s+(?:persons?|people)$/i.test(b.part.text))) return ["crimes against persons", ...filters].join(" ");
+  // Jeff 2026-12-05 (via Coordinator): "violent crime" is the four offenses, so a victim or offender count of NIBRS crimes against persons
+  // (said so, or an age threshold such as "under 18") is titled for what it counts: "Crimes Against Persons Victims Under 18".
+  if (/^(?:victims|offenders)\.person_crimes$/.test(m.id)) return [`crimes against persons ${UNIT_PLURAL[m.unit] ?? m.unit}`, ...filters].join(" ");
   return [`${MEASURE_WORDS[name] ?? MEASURE_LABEL[name] ?? name.replace(/_/g, " ")} ${UNIT_PLURAL[m.unit] ?? m.unit}`, ...filters].join(" ");
 }
 /** A combined total of several measures (D19, P31): what it is called, and the sentence that defines it. */
@@ -250,6 +259,8 @@ export const CATEGORY: Record<string, { header: string; plural: string; names: R
   "victim_offender.offender_age": { header: "Linked offender age", plural: "the age group of the linked offenders", names: null },
   // P66 (Jeff 2026-10-30): STATUS is cleared or uncleared; TYPE is by arrest, each exceptional type, or uncleared.
   "offense.clearance_status": { header: "Clearance status", plural: "clearance status", names: { cleared: "Cleared", none: "Uncleared" } },
+  // Jeff 2026-12-03: "clearances by arrest versus exceptional means" is two rows, the exceptional types together.
+  "offense.clearance_method": { header: "Clearance method", plural: "clearance method", names: { arrest: "Cleared by arrest", exceptional: "Cleared by exceptional means", none: "Uncleared" } },
   "offense.clearance_type": { header: "Clearance type", plural: "clearance type", names: {
     arrest: "Cleared by arrest", A: "Exceptional: death of the offender", B: "Exceptional: prosecution declined",
     C: "Exceptional: in custody of another jurisdiction", D: "Exceptional: victim refused to cooperate", E: "Exceptional: juvenile, no custody", none: "Uncleared" } },
@@ -382,10 +393,13 @@ export function deliver(plan: NibrsPlan, effective: { from: string; to: string }
     const order = binned.bins!.map((b) => b.label);
     const rank = (r: unknown[]) => { const name = categoryName(cats[0], r[ic]); const i = order.indexOf(name); return i >= 0 ? i : name === "Unknown" ? order.length + 1 : order.length; };
     rows = out.sort((x, y) => (ip >= 0 ? String(x[ip]).localeCompare(String(y[ip])) : 0) || rank(x) - rank(y));
-  } else if (cats.length === 1 && cats[0] === "offense.clearance_type") {
+  } else if (cats.length === 1 && (cats[0] === "offense.clearance_type" || cats[0] === "offense.clearance_method")) {
+    const byMethod = cats[0] === "offense.clearance_method";
+    const ORDER = byMethod ? ["arrest", "exceptional", "none"] : CLEARANCE_TYPE_ORDER;
     // P192 (Jeff 2026-11-21): clearance by type always shows all seven rows, zeros included, in one fixed order (cleared by arrest, the five
     // exceptional types, uncleared), for one agency, a state and the nation alike; a clearance condition keeps only the types it allows.
-    const allowed = clearanceTypesAllowed(plan);
+    const allowedTypes = clearanceTypesAllowed(plan);
+    const allowed = byMethod ? new Set(ORDER.filter((m) => (m === "arrest" ? allowedTypes.has("arrest") : m === "none" ? allowedTypes.has("none") : ["A", "B", "C", "D", "E"].some((t) => allowedTypes.has(t))))) : allowedTypes;
     const ic = at(cats[0]), sc = at(`${count}_status`);
     const periods = ip >= 0 ? [...new Set(rows.map((r) => String(r[ip])))] : [""];
     const filled: unknown[][] = [];
@@ -396,7 +410,7 @@ export function deliver(plan: NibrsPlan, effective: { from: string; to: string }
       // A period whose figures are not known (a blank month, a conflict) gets no invented zeros.
       const known = all.length > 0 && all.every((r) => r[sc] === "VALUE" || r[sc] === "REPORTED_ZERO");
       const total = inP.reduce((s, r) => s + Number(r[at(count)] ?? 0), 0);
-      for (const code of CLEARANCE_TYPE_ORDER) {
+      for (const code of ORDER) {
         if (!allowed.has(code)) continue;
         const have = inP.find((r) => String(r[ic] ?? "").trim() === code);
         if (have) { filled.push(have); continue; }
@@ -409,7 +423,7 @@ export function deliver(plan: NibrsPlan, effective: { from: string; to: string }
         if (share) { z[at(share)] = total > 0 ? 0 : null; z[at(`${share}_status`)] = total > 0 ? "VALUE" : "UNAVAILABLE"; }
         filled.push(z);
       }
-      for (const r of inP) if (!CLEARANCE_TYPE_ORDER.includes(String(r[ic] ?? "").trim()) || !allowed.has(String(r[ic] ?? "").trim())) filled.push(r);
+      for (const r of inP) if (!ORDER.includes(String(r[ic] ?? "").trim()) || !allowed.has(String(r[ic] ?? "").trim())) filled.push(r);
     }
     rows = filled;
   } else if (cats.length) {

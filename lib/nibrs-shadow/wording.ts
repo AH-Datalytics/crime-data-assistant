@@ -40,7 +40,7 @@ export const BANNED: { re: RegExp; what: string }[] = [
  * What a user reads when a part of the engine can't answer this combination: a compiler, validation or contract reason
  * is kept in the decline's `detail` for logs, never shown.
  */
-export const NOT_YET = "I can't answer this combination. Try a simpler version, for example one crime in one place for one year.";
+export const NOT_YET = "I can't answer this combination. Try a simpler version: one crime in one place for one timeframe.";
 
 /** The text a check sees: the user's own words, quoted back, are left out. */
 const unquoted = (text: string) => text.replace(/"[^"]*"/g, '""');
@@ -55,7 +55,7 @@ export function jargon(text: string): string[] {
 const q = (x: string) => `"${x.trim()}"`;
 /** The reader's reasons ("I can't apply "X": <reason> I haven't answered ..."), each as a plain sentence naming X. */
 export const REASONS: Record<string, (x: string) => string> = {
-  "I report what NIBRS records; I can't explain causes.": () => "The data shows how many crimes were reported; it can't say why they rose or fell.",
+  "I report what NIBRS records; I can't explain causes.": () => "The data can't say why crime changed.",
   "that is answered only by its own fixed path, which couldn't answer this request.": (x) => `I can't pick ${q(x)} agencies for you. Name the agencies to compare instead, for example "robberies in Denver and Portland in 2024".`,
   "one counting unit per question; ask for victims, offenders, arrests or offenses separately.": () => "I can count victims, offenders, arrests or offenses, one at a time; this question asks for more than one.",
   "I couldn't resolve that place to one NIBRS agency, a state or the nation.": (x) => `I couldn't find ${q(x)} as a police agency, a state or the nation.`,
@@ -77,7 +77,7 @@ export const REASONS: Record<string, (x: string) => string> = {
   "a combined category counts victims and offenses together, and states aren't ranked on a mixed count in this version.": () => "This group of crimes counts victims for some crimes and offenses for others, so states can't be ranked on it.",
   "rankings count each offense in its standard unit (victims for crimes against persons, offenses otherwise); a ranking in another unit isn't built.": () => "Rankings count victims for crimes against people and offenses for other crimes; other counts aren't available for rankings.",
   "a ranking of only part of an offense isn't built.": () => "Rankings of part of a crime (for example only robberies with a firearm) aren't available.",
-  "I compare one measure for one place between two named years (for example \"from 2023 to 2025\").": () => "I can compare one crime in one place between two years, for example \"from 2023 to 2025\".",
+  "I compare one measure for one place between two named years (for example \"from 2023 to 2025\").": () => "I can compare one crime in one place between two periods.",
   "a share covers one period as a whole; ask for each year on its own.": () => "A share covers one period as a whole; ask for each year on its own.",
   "one period per answer.": (x) => `I can answer for one period at a time; ${q(x)} would be a second one. Ask for each period on its own.`,
   // P96 (Jeff 2026-11-06): crime rates are given month by month; only a clearance rate is not (it reaches this reason).
@@ -94,12 +94,12 @@ export const REASONS: Record<string, (x: string) => string> = {
   "comparisons are answered as named places side by side; ask for the places and the years.": () => "To compare, name the places and the years, for example \"Memphis and Nashville in 2024\".",
   "that time grain isn't available for this answer.": (x) => `${q(x)} isn't available for this kind of answer.`,
   "clearance figures need an offense, one place and a year.": () => "Clearances need a crime, one place and a year.",
-  "I couldn't use it in a supported question type.": (x) => `I couldn't use ${q(x)} in this question. Try asking for one crime, one place and a period, for example "robberies in Denver in 2024".`,
+  "I couldn't use it in a supported question type.": (x) => `I couldn't use ${q(x)} in this question. Try asking for one crime, one place and a period.`,
   "I can't look an agency up by its ORI code here; please ask by the agency's name.": () => "I can't look up an agency by its FBI code; please ask by the agency's name.",
   "that asks for two rankings at once (which offense and which place); ask for one ranking at a time.": () => "That asks for two rankings at once (which crime and which place); ask for one ranking at a time.",
-  "I can't turn that into specific years; please give the years (for example \"from 2020 to 2023\").": () => "I can't tell which years that means; please give the years, for example \"from 2020 to 2023\".",
+  "I can't turn that into specific years; please give the years (for example \"from 2020 to 2023\").": () => "I can't tell which timeframe that means. Give the dates.",
   "a per-capita rate for a demographic group needs population denominators by race, sex or age that the FBI data does not include. I can show raw counts, or the group's share of reported victims, offenders or arrestees.":
-    () => "A rate for a group of people needs population figures by race, sex or age, which the FBI data doesn't include. I can show counts, or the group's share of reported victims, offenders or arrestees.",
+    () => "Rates are available for places, not for groups of people.",
 };
 const APPLY = /^I can't apply "([^"]+)": ([\s\S]+?)\s*I haven't answered with a number that leaves it out\.$/;
 const UNREAD = /^I couldn't interpret "([^"]+)" in this question/;
@@ -137,7 +137,16 @@ export function plainReaderText(parts: { text: string; explanation?: string }[])
     else if (x.sentence && !sentences.includes(x.sentence)) sentences.push(x.sentence);
   }
   const list = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).map(q).join(", ")} or ${q(xs[xs.length - 1])}` : q(xs[0]));
-  return [...(unread.length ? [`I didn't understand ${list(unread)}.`] : []), ...sentences, ...(unread.length ? ["Try asking it another way."] : [])].join(" ");
+  // Jeff 2026-12-05 (via Coordinator, shr-4089fee333, shr-e28914089f): "break up ... by county" keeps its own sentence; the "didn't understand" clause is dropped.
+  const listsNoPlaces = sentences.some((s) => /doesn't list every place/.test(s));
+  // Jeff 2026-12-06 (via Coordinator, W3): the standalone wording replaces "I didn't understand X. ... Try asking it another way."; the unread words stay in the decline's detail.
+  void list;
+  // Jeff 12-07 ruling 1: ONE "Try naming a crime, a place and a timeframe." form everywhere; the long "I couldn't tell..." lead is gone.
+  const said: string[] = [];
+  void listsNoPlaces;
+  // B8: with the standalone sentence said, the "couldn't use X" fallback and its "Try asking for one crime..." line are not stacked on it.
+  const rest = unread.length ? sentences.filter((s) => !/^I couldn't use ".*" in this question\.(?: Try asking for one crime, one place and a period\.)?$|^Try asking for one crime, one place and a period\.$/.test(s)) : sentences;
+  return [...said, ...rest, ...(unread.length ? ["Try naming a crime, a place and a timeframe."] : [])].join(" ");
 }
 
 /**

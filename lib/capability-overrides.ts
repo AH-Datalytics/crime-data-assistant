@@ -25,7 +25,7 @@ export function detectCurrentYearClearanceOverride(question: string): Capability
     title: "Current-Year Clearance Data Unavailable",
     guardrail: "current-year-clearance-unavailable",
     explanation:
-      "Current-year clearance rates are not available in Current Trends yet. Historical provides annual clearance rates through the latest complete reporting year, while NIBRS can break clearances down by arrest versus exceptional means. Ask for the latest complete-year clearance rate, or omit the current-year/YTD requirement.",
+      "Current-year clearance rates are not available in Current Trends yet. The Historical Library provides annual clearance rates through the latest complete reporting year, while NIBRS can break clearances down by arrest versus exceptional means. Ask for the latest complete-year clearance rate, or omit the current-year/YTD requirement.",
   };
 }
 

@@ -159,6 +159,8 @@ const DIMENSIONS: SemanticDimension[] = [
   dim("victim_offender.offender_ethnicity", "victim_offender", { values: ETHNICITY_CODES }), dim("victim_offender.offender_age", "victim_offender", { numeric: AGE }),
   dim("victim_offense.offense", "victim_offense"), dim("incident.hour", "incident", { numeric: { min: 0, max: 23, special: {} } }),
   dim("victim_circumstance.circumstance", "victim_circumstance", { values: CIRCUMSTANCE }),
+  // The number of victims recorded on the incident (Jeff 2026-12-03): "2+" is more than one.
+  dim("victim.victim_count", "victim", { values: { "2+": "More than one victim" } }),
 ];
 
 export const DRAFT_LAYER: SemanticLayer = {

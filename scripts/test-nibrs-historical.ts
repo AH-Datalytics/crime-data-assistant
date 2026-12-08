@@ -30,7 +30,11 @@ const CRIME: Record<string, Record<number, [number | null, number | null, number
 };
 const NAMES: Record<string, string> = { TNMPD0000: "Memphis", TN9999900: "Example Town", TXDPD0000: "Dallas", NB9999900: "Example Village", IL0740400: "Mansfield" };
 const sqls: string[] = [];
-function stub(sql: string): unknown[][] {
+// The agency series read is agencyCrimeSeries (P196's Jacksonville subquery, with its own year BETWEEN and oris); the stubs
+// match on the plain read of the file, so the subquery is folded back to it first.
+const plainSeries = (sql: string) => sql.replace(/\(SELECT \* REPLACE \(CASE WHEN ori = 'FL0160200'.*?AND NOT \(ori = 'FL0160200' AND year NOT BETWEEN 1960 AND 2020\)\)/g, "read_parquet('/ci/agency_crime.parquet')");
+function stub(sqlIn: string): unknown[][] {
+  const sql = plainSeries(sqlIn);
   sqls.push(sql);
   const oris = [...sql.matchAll(/'([A-Z]{2}[A-Z0-9]{7})'/g)].map((m) => m[1]);
   // Item 7: clearance rates over years and agencies (Memphis 2021 blank, 2022 and 2023 published; Dallas 2023 only).
@@ -190,9 +194,16 @@ assert.ok(!named.delivered.text.some((t) => /reported by/i.test(t)));
   const blank = beside({ from: 2021, to: 2022, byYear: true }, [{ agency: memphis }, tn]);
   assert.ok(blank.kind === "historical" && JSON.stringify(blank.delivered.table.rows) === JSON.stringify([["2021", null, 709], ["2022", 252, 647]]) && blank.delivered.text.includes("Crime Index has no murder figure for Memphis, Tennessee in 2021, shown blank.") && !blank.delivered.text.some((t) => /start in/.test(t)), JSON.stringify(blank));
   // A change or a clearance rate is one place at a time, as for several states.
-  for (const q of [{ comparison: { earlier: 2022, later: 2023 } }, { statistic: "clearance_rate" as const }]) {
-    const r = beside(q, [{ agency: memphis }, us]);
+  {
+    const r = beside({ comparison: { earlier: 2022, later: 2023 } }, [{ agency: memphis }, us]);
     assert.ok(r.kind === "historical-decline" && /beside a state or the nation\. Ask for one place\./.test(r.explanation), JSON.stringify(r));
+  }
+  // Round LL: a clearance rate answers for an agency beside the nation only; beside a state it stays declined.
+  {
+    const r = beside({ statistic: "clearance_rate" }, [{ agency: memphis }, tn]);
+    assert.ok(r.kind === "historical-decline" && /a clearance rate for an agency beside anything but the nation/.test(r.explanation), JSON.stringify(r));
+    const n = beside({ statistic: "clearance_rate", unavailableParts: true }, [{ agency: memphis }, us]);
+    assert.ok(n.kind === "historical" && n.delivered.text.some((t) => t === "State and regional clearance rates aren't available."), JSON.stringify(n));
   }
 }
 
@@ -267,8 +278,14 @@ assert.match((answerHistorical({ measure: "shoplifting", agencies: [memphis], fr
     const o: any = o0.kind === "clarify" ? o0.options.find((x: any) => x.label === "Every year available").continuation : o0;
     assert.ok(o.kind === "historical" && o.question.from === from && o.question.to === to, `${q}: ${JSON.stringify(o).slice(0, 300)}`);
   }
-  for (const q of ["Murders in Memphis and Tennessee combined in 2023", "Murder count in Memphis and the murder rate in Tennessee in 2023", "Murder clearance rate in Memphis and the US in 2023", "Murders in Memphis and Tennessee in March 2023"])
+  for (const q of ["Murders in Memphis and Tennessee combined in 2023", "Murder count in Memphis and the murder rate in Tennessee in 2023", "Murder clearance rate in Memphis and Tennessee in 2023", "Murders in Memphis and Tennessee in March 2023"])
     assert.notEqual(withBuild(q).kind, "historical", q);
+  // Round LL (Jeff 2026-12-06): an agency's clearance rate beside the nation answers (agency plus nation only).
+  {
+    const o: any = withBuild("Murder clearance rate in Memphis and the US in 2023");
+    assert.ok(o.kind === "historical" && o.question.statistic === "clearance_rate" && o.delivered.table.rows.length === 2 && o.delivered.text.some((t: string) => /percentage of that place's offenses cleared/.test(t)), JSON.stringify(o).slice(0, 400));
+    assert.ok(!o.delivered.text.some((t: string) => /State and regional/.test(t)));
+  }
   // Codex beside review 01.1: a statistic said of some places only is never applied to all (351 victims, not 57).
   for (const q of ["Murder victims in Memphis and murder rate in Tennessee in 2023", "Murder rate in Tennessee and murder victims in Memphis in 2023", "Murders in Memphis and the rate in Tennessee in 2023",
     "Murders in Memphis and Tennessee's rate in 2023", "Memphis murders and Tennessee's murder rate in 2023", "Murders in Memphis and Tennessee's rate, the rate in 2023"]) {
@@ -348,7 +365,10 @@ assert.match((answerHistorical({ measure: "shoplifting", agencies: [memphis], fr
   const dal = pop("Population of Dallas by year from 2022 to 2023");
   assert.ok(JSON.stringify(dal.delivered.table.rows) === JSON.stringify([["2023", 1302868]]) && dal.delivered.text.some((t) => /no population for Dallas, Texas in 2022, so the table starts in 2023/.test(t)), JSON.stringify(dal.delivered));
   const none = shadowAnswer("Population of Memphis", base);
-  assert.ok(none.kind === "clarify" && none.about === "which period", JSON.stringify(none).slice(0, 200));
+  // Jeff 2026-12-07: the population of ONE place with no year answers with the latest year (the stub has Memphis 2023 only, so it names 2025 as missing).
+  assert.ok(none.kind === "decline" && /no population for Memphis, Tennessee in 2025/.test(none.explanation), JSON.stringify(none).slice(0, 200));
+  const noneTx = shadowAnswer("Texas population", base);
+  assert.ok(noneTx.kind === "historical" && /^Texas had a population of/.test(noneTx.delivered.text[0]), JSON.stringify(noneTx).slice(0, 300));
   // Jeff 2026-11-14: the current year takes the latest completed year's population (population-carry.ts), so 2026 answers
   // (with 2025's figure, no note) and only 2027 is outside.
   const later = shadowAnswer("Texas population in 2027", base);
@@ -381,7 +401,7 @@ assert.match((answerHistorical({ measure: "shoplifting", agencies: [memphis], fr
   const noYear = shadowAnswer("List of Tennessee agencies", base);
   // Never a button that leads to a decline (Jeff 2026-11-14, no note): this stub holds no Tennessee agency for 2025, so the
   // latest-year button is not shown; with 2025 rows it is shown and runs.
-  assert.ok(noYear.kind === "clarify" && noYear.about === "which year" && noYear.options.length === 1 && noYear.options[0].entry === "which year", JSON.stringify(noYear).slice(0, 300));
+  assert.ok(noYear.kind === "clarify" && noYear.about === "which timeframe" && noYear.options.length === 1 && noYear.options[0].entry === "which timeframe", JSON.stringify(noYear).slice(0, 300));
   const with25 = shadowAnswer("List of Tennessee agencies", { ...base, execute: (sql: string) => (/state = 'TN' AND year = 2025/.test(sql) ? [["TNMPD0000", "Memphis", 610000]] : stub(sql)) });
   assert.ok(with25.kind === "clarify" && with25.options[0].label === "The latest year (2025)" && with25.options[0].continuation?.kind === "historical" && !with25.options.some((o) => /Every year/.test(o.label)), JSON.stringify(with25).slice(0, 300));
   assert.deepEqual(pop("List of Nebraska agencies in 2023").delivered.table.rows, [["Example Village, Nebraska", 900]]);
@@ -400,7 +420,7 @@ assert.match((answerHistorical({ measure: "shoplifting", agencies: [memphis], fr
   const base = { noDefaults: true, places, release: { id: "t", firstMonth: "2017-01", lastMonth: "2026-09", asOf: "2026-10-29" }, target: { root: "/b", builtYears: [2023] }, execute: stub, historical: build };
   const dec = (q: string) => { const o = shadowAnswer(q, base); assert.equal(o.kind, "decline", `${q}: ${JSON.stringify(o).slice(0, 240)}`); return o as Extract<ShadowOutcome, { kind: "decline" }>; };
   for (const q of ["countywide murders in Cook County Illinois by year", "Murders across all agencies in Kern County, California in 2025", "calculate the countywide percent change in violent crime rates in Cook County, IL from 2024-2025"])
-    assert.match(dec(q).explanation, /^County-wide sums aren't given; the figures for (?:Cook|Kern) County are those of the (?:Cook|Kern) County Sheriff's Office\.$/, q);
+    assert.match(dec(q).explanation, /^Countywide sums across all agencies are not available\. Ask for (?:the (?:Cook|Kern) County Sheriff's Office|the county's sheriff's office) or a city\.$/, q);
   assert.match(dec("countywide murders in Zzyzx County Nevada").explanation, /^County-wide sums aren't given, and Crime Index has no agency for Zzyzx County Nevada\./);
 }
 
@@ -509,7 +529,7 @@ assert.match((answerHistorical({ measure: "shoplifting", agencies: [memphis], fr
   // ori, name, population, total, capita
   const TX1950: unknown[][] = [["TXHPD0000", "Houston", 596163, 91, 15.3], ["TXDPD0000", "Dallas", 434462, 59, 13.6], ["TX2201200", "Fort Worth", 278778, 48, 17.2],
     ["TX0000001", "Abilene", 45570, 48, null], ["TX0000002", "Tyler", 38968, null, null], ["TX0000003", "Laredo", 51910, null, null]];
-  const rexec = (sql: string) => { rsql.push(sql); return /type = 'city'/.test(sql) && /year = 1950/.test(sql) ? TX1950 : []; };
+  const rexec = (sqlIn: string) => { const sql = plainSeries(sqlIn); rsql.push(sql); return /type = 'city'/.test(sql) && /year = 1950/.test(sql) ? TX1950 : []; };
   const r = answerHistoricalRanking({ measure: "murder", state: "TX", year: 1950, statistic: "count", direction: "top", limit: 3, minPopulation: null }, build, rexec);
   assert.ok(r.kind === "historical", JSON.stringify(r));
   if (r.kind === "historical") {
@@ -566,7 +586,7 @@ assert.match((answerHistorical({ measure: "shoplifting", agencies: [memphis], fr
   const US: unknown[][] = [["ILCPD0000", "Chicago", 2_700_000, 461, 17.1, "IL"], ["NY0303000", "New York City", 8_300_000, 356, 4.3, "NY"],
     ["TXHPD0000", "Houston", 2_300_000, 334, 14.5, "TX"], ["OHCOP0000", "Columbus", 900_000, 120, 13.3, "OH"], ["GACPD0000", "Columbus", 200_000, 40, 20, "GA"]];
   const ST: unknown[][] = [["LA", "Louisiana", 4_600_000, 760, 16.5, "LA"], ["MS", "Mississippi", 2_900_000, 420, 14.4, "MS"], ["AL", "Alabama", 5_000_000, 600, 12, "AL"]];
-  const rexec = (sql: string) => { rsql.push(sql); return /state_crime/.test(sql) ? ST : /agency_crime/.test(sql) ? US : []; };
+  const rexec = (sqlIn: string) => { const sql = plainSeries(sqlIn); rsql.push(sql); return /state_crime/.test(sql) ? ST : /agency_crime/.test(sql) ? US : []; };
   // The nation's cities: named with their state, so two Columbuses stay apart; no state in the query.
   const us = answerHistoricalRanking({ measure: "murder", state: "US", year: 2024, statistic: "count", direction: "top", limit: 3, minPopulation: 250000, floorAsked: true }, build, rexec);
   assert.ok(us.kind === "historical", JSON.stringify(us));
@@ -913,7 +933,7 @@ assert.match((answerHistorical({ measure: "shoplifting", agencies: [memphis], fr
 {
   const places = loadPlaceIndex();
   const base = { noDefaults: true, places, release: { id: "t", firstMonth: "2017-01", lastMonth: "2026-09", asOf: "2026-10-29" }, target: { root: "/b", builtYears: [2023] }, execute: () => [], historical: build };
-  const GROUP = /^A rate for a group of people needs population figures by race, sex or age, which the FBI data doesn't include\./;
+  const GROUP = /^Rates are available for places, not for groups of people\./;
   for (const q of ["show me the crime rate for 18 to 25 year olds", "How do juvenile crime rates compare to criminal rates", "homicide rates for gender and race", "violent crime rates by race 2006 to 2026",
     "How do juvenile arrest rates compare to adult rates", "compare the rate of violent victimization for males and females from 1995 to 2013", "Can you show me the national female arrest rate for simple assault over time please",
     "what is the homicide victimization rate for women by year?", "show the shoplifting rate by race of offender for 2019 and 2023", "show the shoplifting rate since 2010 by race of offender",
@@ -927,12 +947,15 @@ assert.match((answerHistorical({ measure: "shoplifting", agencies: [memphis], fr
     ["Crime data on cities with the highest African American population", /population by race or ethnicity/], ["can i see flowcharts or strategy diagrams of the VCRR factsheet", /program documents/],
     ["how many cases used DNA evidence", /investigative evidence/], ["What percentage of homicides were solved with video evidience?", /investigative evidence/], ["what percentage of clearances have video evidence", /investigative evidence/],
     ["top 5 cities for robberies involving the discharge use of a firearm", /whether a firearm was fired/], ["firearms trafficking?", /firearms trafficking/], ["How many people receive criminal legal fines or fees each year?", /court fines or fees/],
-    ["What multifamily apartment complexes had the most burglaries in the last 5 years?", /multifamily housing/], ["How do burglaries committed on multifamily properties compare to single family homes in the last five years?", /multifamily housing/],
-    ["which major metro areas have seen the biggest dip in homicides in the last 10 years", /metropolitan areas/], ["How many people were killed by law enforcement officers in 2025", /deaths caused by law enforcement/]];
+    ["What multifamily apartment complexes had the most burglaries in the last 5 years?", /multifamily housing/], ["How do burglaries committed on multifamily properties compare to single family homes in the last five years?", /multifamily housing/]];
+  assert.equal((shadowAnswer("How many people were killed by law enforcement officers in 2025", base as never) as { explanation?: string }).explanation, "The FBI data used here does not collect fatal shootings by police or police officers killed or assaulted.");
   for (const [q, re] of NOT_REC) {
     const o = shadowAnswer(q, base as never) as { kind: string; explanation?: string };
     assert.ok(o.kind === "decline" && /^NIBRS doesn't include /.test(o.explanation ?? "") && re.test(o.explanation ?? ""), `${q}: ${JSON.stringify(o).slice(0, 240)}`);
   }
+  // Jeff 2026-12-05 (via Coordinator): metro areas have their own approved sentence, replacing "NIBRS doesn't include metropolitan areas".
+  { const o = shadowAnswer("which major metro areas have seen the biggest dip in homicides in the last 10 years", base as never) as { kind: string; explanation?: string };
+    assert.ok(o.kind === "decline" && o.explanation === "Metro areas aren't available here. Name a city.", JSON.stringify(o).slice(0, 240)); }
   // Not declined for these reasons: a place named Black or White, counts and shares by group, a human trafficking crime, motor vehicle theft, drug trafficking.
   for (const q of ["violent crime rate in Black Hawk County, Iowa in 2023", "robberies in White Plains, New York in 2023", "murders by race in Memphis in 2023", "murders of female victims in Memphis in 2023",
     "murders in Memphis in 2023 by sex of victim", "What data can you tell me about crime at apartment complexes?", "sex assualt rate in Memphis in 2023", "How many murders in Memphis in 2023 by race of offender, not rates?", "motor vehicle theft in Memphis in 2023", "murder rate in Memphis in 2023", "aggravated assaults with a firearm in Memphis in 2023"]) {

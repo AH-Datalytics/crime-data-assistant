@@ -67,7 +67,7 @@ const first = shadowAnswer("How many shoplifting offenses were there in Memphis?
 const ask = toPreview(first);
 assert.equal(ask.kind, "clarify");
 if (ask.kind === "clarify") {
-  assert.deepEqual(ask.buttons.map((b) => [b.label, b.kind]), [["The latest complete year (2025)", "continuation"], ["This year so far", "continuation"], ["Another year", "entry"]]);
+  assert.deepEqual(ask.buttons.map((b) => [b.label, b.kind]), [["The latest complete year (2025)", "continuation"], ["This year so far", "continuation"], ["Another timeframe", "entry"]]);
   const next = follow(first, ask.buttons[0].path);
   assert.ok(next && next.kind === "answer" && next.period.from === "2025-01");
 }

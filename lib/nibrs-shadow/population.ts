@@ -7,11 +7,12 @@
 import type { Meaning } from "../answer-eval/case";
 import type { ResultTable } from "../nibrs-plan/result";
 import { fmt, periodWords, SRS_SOURCE } from "./deliver";
-import type { HistoricalAgency, HistoricalAnswer, HistoricalBuild, HistoricalDecline } from "./historical";
+import { agencyCrimeSeries, cityNameSql, citySql, type HistoricalAgency, type HistoricalAnswer, type HistoricalBuild, type HistoricalDecline } from "./historical";
 import { stateName } from "./places";
 import { agencySubject, seriesTitle } from "./headline";
 import { carriedPopulation } from "./population-carry";
 import { srsPopulation, SRS_YEARS, type SrsPlace } from "./srs";
+import { explainTag } from "./explain";
 
 /** One place, in the order asked: an agency (the Crime Index build) or a state or the nation (the historical file). */
 export type PopulationPlace = { agency: HistoricalAgency } | { geo: SrsPlace };
@@ -84,7 +85,7 @@ export function answerPopulation(places: PopulationPlace[], from: number, to: nu
   }
   const placeMeaning = (p: PopulationPlace): Meaning["places"][number] => ("agency" in p ? { kind: "agency", name: p.agency.name, ...(p.agency.state ? { state: p.agency.state } : {}) }
     : p.geo.kind === "national" ? { kind: "national", name: "United States" } : { kind: "state", name: stateName(p.geo.code), state: p.geo.code });
-  return {
+  return explainTag("population:answerPopulation.DELIVER_HISTORICAL", {
     kind: "historical", period,
     question: { measure: "population", agencies, from, to, byYear, statistic: "count", comparison: null, ...(geos.length ? { beside: geos } : {}), shown: names,
       ...(extra.agencyLine ? { agencyLine: extra.agencyLine } : {}) },
@@ -92,7 +93,7 @@ export function answerPopulation(places: PopulationPlace[], from: number, to: nu
       groupings: [...(rows.length > 1 && columns[0].header === "Year" ? ["year"] : []), ...(several ? ["place"] : [])], statistic: "count" },
     delivered: { table: { columns, rows }, text: [title, ...notes, SRS_SOURCE] },
     read: { table: agencies.length ? `agency_crime${geos.length ? " + historical_crime_states_nation_1960-2025.csv" : ""}` : "historical_crime_states_nation_1960-2025.csv", column: "population", release: build.release },
-  };
+  });
 }
 
 function nameOf(p: PopulationPlace): string {
@@ -104,6 +105,50 @@ function nameOf(p: PopulationPlace): string {
  * publishes for the state that year, largest first; an agency with no population is listed last, blank, never
  * dropped. `label`: the agency's name as the answers show it (the place index's), else the build's own.
  */
+export type CityPopulationAsk = { state: string | null; year: number; min: number | null; max: number | null; limit: number | null; strictMin: boolean; strictMax: boolean };
+/**
+ * FREEZE10 F1 (Jeff 12-07): a population-only ask over cities ("Texas cities with more than 100,000 people", "largest cities by population"):
+ * a table of Agency and Population, largest first, no crime columns. A state, or the nation when `state` is null; city agencies only
+ * (citySql); the population is the one Crime Index publishes for the year, and the title states state, year and threshold.
+ */
+export function answerCityPopulation(ask: CityPopulationAsk, build: HistoricalBuild, execute: (sql: string) => unknown[][],
+  label: (ori: string) => string | null): HistoricalAnswer | HistoricalDecline {
+  const { state, year } = ask;
+  const where = state ? stateName(state) : "United States";
+  if (year < build.firstYear || year > build.lastYear + 1)
+    return { kind: "historical-decline", explanation: `Agency figures in the data cover ${build.firstYear} through ${build.lastYear}, so ${year} is outside them.` };
+  const readYear = Math.min(year, build.lastYear);
+  const code = state === "NE" ? "NB" : state;
+  const lo = ask.min === null ? null : ask.strictMin ? Math.floor(ask.min) + 1 : Math.ceil(ask.min);
+  const hi = ask.max === null ? null : ask.strictMax ? Math.ceil(ask.max) - 1 : Math.floor(ask.max);
+  const got = execute(`SELECT ori, ${cityNameSql()}, population, state FROM ${agencyCrimeSeries(build)} WHERE ${code ? `state = ${q(code)} AND ` : ""}${citySql()} AND year = ${readYear} AND population IS NOT NULL`
+    + `${lo !== null ? ` AND population >= ${lo}` : ""}${hi !== null ? ` AND population <= ${hi}` : ""}`);
+  const filt = [ask.min !== null ? (ask.strictMin ? `over ${fmt(ask.min)}` : `of ${fmt(ask.min)} or more`) : "", ask.max !== null ? (ask.strictMax ? `under ${fmt(ask.max)}` : `of ${fmt(ask.max)} or less`) : ""].filter(Boolean).join(" and ");
+  const filterWords = filt ? ` with a population ${filt}` : "";
+  if (!got.length) return { kind: "historical-decline", explanation: `Crime Index has no city agencies${filterWords} in ${where} for ${year}.` };
+  const all = got.map((r) => {
+    const st = String(r[3]) === "NB" ? "NE" : String(r[3]);
+    const nm = label(String(r[0]));
+    return { ori: String(r[0]), label: state ? (nm ?? `${String(r[1])}, ${where}`) : `${String(r[1])}, ${st}`, population: Number(r[2]) };
+  }).sort((a, b) => b.population - a.population || a.label.localeCompare(b.label));
+  const cap = ask.limit ?? (filt ? 50 : 10);
+  const rows = all.slice(0, cap);
+  const period = { from: `${year}-01`, to: `${year}-12` };
+  const text = [`${year} City Agencies by Population, ${where}${filterWords}`,
+    rows.length < all.length ? `Top ${fmt(rows.length)} of ${fmt(all.length)} city agencies${filterWords}, largest population first.` : `${fmt(all.length)} city ${all.length === 1 ? "agency" : "agencies"}${filterWords}, largest population first.`,
+    "An agency's population is the population it covers, as Crime Index publishes it.", SRS_SOURCE];
+  const top = rows.slice(0, 3).map((r) => ({ label: r.label, population: r.population }));
+  return explainTag("population:answerCityPopulation.DELIVER_HISTORICAL", {
+    kind: "historical", period,
+    question: { measure: "population", agencies: [], from: year, to: year, byYear: false, statistic: "count", comparison: null,
+      beside: state ? [{ kind: "state", code: state }] : [], shown: [where], list: { state: state ?? "US", count: rows.length, top } },
+    meaning: { source: "historical", places: state ? [{ kind: "state", name: where, state }] : [{ kind: "national" }], filters: [], measures: [{ name: "population", unit: "person" }], period, groupings: ["agency"], statistic: "count" },
+    delivered: { table: { columns: [{ binding: { kind: "grouping", dimension: "geo.agency" }, header: "Agency" }, { binding: { kind: "statistic", as: "x" }, header: "Population" }],
+      rows: rows.map((r) => [r.label, r.population]) }, text },
+    read: { table: "agency_crime", column: "population", release: build.release },
+  }) as HistoricalAnswer;
+}
+
 export function answerAgencyList(state: string, year: number, build: HistoricalBuild, execute: (sql: string) => unknown[][],
   label: (ori: string) => string | null): HistoricalAnswer | HistoricalDecline {
   const where = stateName(state);
@@ -124,7 +169,7 @@ export function answerAgencyList(state: string, year: number, build: HistoricalB
   const text = [`${year} Agencies by Population, ${where}`, `The ${fmt(rows.length)} agencies Crime Index publishes for ${year} are listed with the largest population first.`,
     ...(blank ? [`${fmt(blank)} ${blank === 1 ? "agency has" : "agencies have"} no population for ${year}, listed last, blank.`] : []),
     "An agency's population is the population it covers, as Crime Index publishes it.", SRS_SOURCE];
-  return {
+  return explainTag("population:answerAgencyList.DELIVER_HISTORICAL", {
     kind: "historical", period,
     question: { measure: "population", agencies: [], from: year, to: year, byYear: false, statistic: "count", comparison: null,
       beside: [{ kind: "state", code: state }], shown: [where], list: { state, count: rows.length, top } },
@@ -132,5 +177,5 @@ export function answerAgencyList(state: string, year: number, build: HistoricalB
     delivered: { table: { columns: [{ binding: { kind: "grouping", dimension: "geo.agency" }, header: "Agency" }, { binding: { kind: "statistic", as: "x" }, header: "Population" }],
       rows: rows.map((r) => [r.label, r.population]) }, text },
     read: { table: "agency_crime", column: "population", release: build.release },
-  };
+  });
 }

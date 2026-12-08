@@ -13,6 +13,7 @@
  * The completed years' clearance rate is the FBI annual method from Crime Index (P57); this is only the current year.
  */
 import type { NibrsPlan } from "../nibrs-plan/plan";
+import { explainTag } from "./explain";
 import { compilePlan } from "../nibrs-plan/compile";
 import type { AnswerStatement } from "../nibrs-plan/result";
 import { deliverTable, deliverTable2, fmt, monthName, periodWords, runs } from "./deliver";
@@ -24,7 +25,7 @@ import { postalState } from "../nibrs-plan/state-codes";
 import { NOT_YET } from "./wording";
 import type { ShadowDeps, ShadowOutcome } from "./answer";
 
-type Decline = (explanation: string, detail?: string) => ShadowOutcome;
+type Decline = (explanation: string, detail?: string, site?: string) => ShadowOutcome;
 type Measure = NibrsPlan["measures"][number];
 const list = (xs: string[]) => xs.map((x) => `'${x.replace(/'/g, "''")}'`).join(", ");
 
@@ -52,7 +53,7 @@ export function answerStateClearanceRanking(plan: NibrsPlan, crime: string, deps
   // Several whole years are a block for each year, each ranked on its own (Jeff 2026-11-22); part of a year is declined.
   if (!all || !cleared || plan.measures.length !== 2 || plan.statistics.length !== 1 || stat.kind !== "ratio" || plan.filters.length || plan.period.kind !== "absolute"
     || !plan.period.from.endsWith("-01") || !plan.period.to.endsWith("-12"))
-    return decline("This isn't available: a ranking of clearance rates for part of a year. Ask for whole years.");
+    return decline("This isn't available: a ranking of clearance rates for part of a year. Ask for whole years.", undefined, "clearance-current.S1");
   const fromYear = Number(plan.period.from.slice(0, 4)), toYear = Number(plan.period.to.slice(0, 4));
   const years = Array.from({ length: toYear - fromYear + 1 }, (_, i) => fromYear + i);
   const multi = years.length > 1;
@@ -61,14 +62,14 @@ export function answerStateClearanceRanking(plan: NibrsPlan, crime: string, deps
   const header = deps.execute(agencyHeaderSql(deps.target.root, universeStates({ kind: "national" }), years));
   const stateOf = new Map(header.map((r) => [String(r[0]), postalState(String(r[3]))]));
   const oris = [...stateOf.keys()];
-  if (!oris.length) return decline(`No agency has a header in the data for ${year}.`);
+  if (!oris.length) return decline(`No agency has a header in the data for ${year}.`, undefined, "clearance-current.S2");
   const clearedFilter: NibrsPlan["filters"][number] = { kind: "attribute", op: "in", dimension: "offense.clearance_status", values: ["cleared"] };
   const sub = (m: Measure, extra: NibrsPlan["filters"] = []): NibrsPlan => ({ ...plan, measures: [{ ...m, filters: undefined }], filters: [...(m.filters ?? []), ...extra], transforms: [],
     groupings: [{ dimension: "time.month", unknown: "visible", absent: "show" }], statistics: [{ kind: "count", as: "n", measure: m.as }], geography: { ...plan.geography } });
   const compile = (p: NibrsPlan) => compilePlan(p, { kind: "absolute", ...period }, { ...deps.target, agencies: oris });
   const cAll = compile(sub(all)), cCleared = compile(sub({ ...cleared, id: cleared.id.replace(/_cleared$/, "") }, [clearedFilter]));
-  if (cAll.kind === "unsupported") return decline(NOT_YET, cAll.reason);
-  if (cCleared.kind === "unsupported") return decline(NOT_YET, cCleared.reason);
+  if (cAll.kind === "unsupported") return decline(NOT_YET, cAll.reason, "clearance-current.S3");
+  if (cCleared.kind === "unsupported") return decline(NOT_YET, cCleared.reason, "clearance-current.S4");
   for (const s of cAll.query.statements) if (!statements.includes(s)) statements.push(s);
   // (The same query as the one-state rate's and state-sum.ts's coverage read: ori, year, months, months reported, their sum, conflicts, months with crimes.)
   const perAgency = (sql: string) => new Map(deps.execute(`SELECT ori, CAST(substr(period, 1, 4) AS INTEGER) AS y, count(*) AS months,
@@ -89,7 +90,7 @@ export function answerStateClearanceRanking(plan: NibrsPlan, crime: string, deps
   const rate = (t: { offenses: number; cleared: number }) => (t.offenses ? Math.round((1000 * t.cleared) / t.offenses) / 10 : null);
   const ranked = [...by.entries()].map(([k, t]) => ({ s: k.split("|")[0], y: Number(k.split("|")[1]), t, v: rate(t) }))
     .sort((a, b) => a.y - b.y || (a.v === null ? 1 : b.v === null ? -1 : b.v - a.v) || b.t.offenses - a.t.offenses || stateName(a.s).localeCompare(stateName(b.s)));
-  if (!ranked.length) return decline(`No agency reported ${words} in ${multi ? `${fromYear}-${toYear}` : year}.`);
+  if (!ranked.length) return decline(`No agency reported ${words} in ${multi ? `${fromYear}-${toYear}` : year}.`, undefined, "clearance-current.S5");
   const statusOf = (v: number | null) => (v === null ? "UNAVAILABLE" : "VALUE");
   const W = `${words[0].toUpperCase()}${words.slice(1)}`;
   const lines = [`${multi ? `${fromYear}-${toYear}` : year} ${W} Cleared (%) by State`,
@@ -103,9 +104,9 @@ export function answerStateClearanceRanking(plan: NibrsPlan, crime: string, deps
       ranked.map((r) => ({ k1: stateName(r.s), k2: String(r.y), value: r.v, status: statusOf(r.v) })), lines, statements, deps.release.id, readings, supports)
     : deliverTable(plan2, { dimension: "geo.state", header: "State" }, { as: stat.as, header: `${W} cleared (%)` },
       ranked.map((r) => ({ key: stateName(r.s), value: r.v, status: statusOf(r.v) })), lines, statements, deps.release.id, readings, supports);
-  if (delivered.contractProblems.length) return decline(NOT_YET, `answer contract: ${delivered.contractProblems.join("; ")}`);
+  if (delivered.contractProblems.length) return decline(NOT_YET, `answer contract: ${delivered.contractProblems.join("; ")}`, "clearance-current.S6");
   const text = [...lines, "Source: NIBRS."];
-  return { kind: "answer", plan: plan2, period, sql: cCleared.query.sql, delivered: { ...delivered, text, headline: text[0] } };
+  return explainTag("clearance-current:answerStateClearanceRanking.ANSWER", { kind: "answer", plan: plan2, period, sql: cCleared.query.sql, delivered: { ...delivered, text, headline: text[0] } });
 }
 
 /**
@@ -127,16 +128,16 @@ export function answerStateClearanceSeries(plan: NibrsPlan, years: number[], cri
     rows.push({ key: String(y), value: Number(m[1]), status: "VALUE" });
     if (o.kind === "answer") lastSql = o.sql;
   }
-  if (!rows.some((r) => r.value !== null)) return first ?? decline(`No clearance rate is given: no ${words} were reported.`);
+  if (!rows.some((r) => r.value !== null)) return first ?? decline(`No clearance rate is given: no ${words} were reported.`, undefined, "clearance-current.S7");
   // P159: place, what is counted, the series, then the timeframe ("Florida Rapes Cleared (%) Per Year, 2017-2025").
   const span = years.length > 1 ? `${years[0]}-${years[years.length - 1]}` : String(years[0]);
   const title = seriesTitle(span, `${words} Cleared (%)`, "year", Where);
   const lines = [title, "Each year's rate is the offenses cleared over the offenses reported, summed over the agencies that reported that year.", "Includes all agencies.", ...(note ? [note] : [])];
   const plan2: NibrsPlan = { ...plan, groupings: [{ dimension: "time.year", unknown: "visible", absent: "show" }] };
   const delivered = deliverTable(plan2, { dimension: "time.year", header: "Year" }, { as: stat.as, header: `${words[0].toUpperCase()}${words.slice(1)} cleared (%)` }, rows, lines, statements, deps.release.id, readings);
-  if (delivered.contractProblems.length) return decline(NOT_YET, `answer contract: ${delivered.contractProblems.join("; ")}`);
+  if (delivered.contractProblems.length) return decline(NOT_YET, `answer contract: ${delivered.contractProblems.join("; ")}`, "clearance-current.S8");
   const text = [...lines, "Source: NIBRS."];
-  return { kind: "answer", plan: plan2, period: { from: `${years[0]}-01`, to: `${years[years.length - 1]}-12` }, sql: lastSql, delivered: { ...delivered, text, headline: text[0] } };
+  return explainTag("clearance-current:answerStateClearanceSeries.ANSWER", { kind: "answer", plan: plan2, period: { from: `${years[0]}-01`, to: `${years[years.length - 1]}-12` }, sql: lastSql, delivered: { ...delivered, text, headline: text[0] } });
 }
 
 export function answerCurrentClearance(plan: NibrsPlan, period: { from: string; to: string }, crime: string, deps: ShadowDeps, statements: AnswerStatement[],
@@ -146,7 +147,7 @@ export function answerCurrentClearance(plan: NibrsPlan, period: { from: string; 
   const stat = plan.statistics[0];
   if (!all || !cleared || plan.measures.length !== 2 || plan.statistics.length !== 1 || stat.kind !== "ratio" || plan.groupings.length || plan.transforms.length
     || (place.kind !== "agency" && place.kind !== "state" && place.kind !== "national"))
-    return decline("This isn't available: this form of a clearance rate.");
+    return decline("This isn't available: this form of a clearance rate.", undefined, "clearance-current.S9");
   const words = HISTORICAL_MEASURE[crime]?.words ?? crime.replace(/_/g, " ");
   const when = periodWords(period.from, period.to);
   const span = `from ${monthName(period.from)} through ${monthName(period.to)}`;
@@ -163,15 +164,15 @@ export function answerCurrentClearance(plan: NibrsPlan, period: { from: string; 
   const year = Number(period.from.slice(0, 4));
   const header = place.kind === "agency" ? [] : deps.execute(agencyHeaderSql(target.root, universeStates(place), [year]));
   const oris = place.kind === "agency" ? [place.ori] : [...new Set(header.map((r) => String(r[0])))];
-  if (!oris.length) return decline(`No agency in ${where} has a header in the data for ${when}.`);
+  if (!oris.length) return decline(`No agency in ${where} has a header in the data for ${when}.`, undefined, "clearance-current.S10");
   const withHeader = new Set(oris);
 
   // The monthly grid of the agencies (one agency, or a state's or the nation's), as state-sum.ts reads it: a month reported as zero is a
   // reported month, and an agency's every month is known or named.
   const compile = (p: NibrsPlan) => compilePlan(p, { kind: "absolute", ...period }, { ...target, agencies: oris });
   const cAll = compile(sub(all)), cCleared = compile(sub({ ...cleared, id: cleared.id.replace(/_cleared$/, "") }, [clearedFilter]));
-  if (cAll.kind === "unsupported") return decline(NOT_YET, cAll.reason);
-  if (cCleared.kind === "unsupported") return decline(NOT_YET, cCleared.reason);
+  if (cAll.kind === "unsupported") return decline(NOT_YET, cAll.reason, "clearance-current.S11");
+  if (cCleared.kind === "unsupported") return decline(NOT_YET, cCleared.reason, "clearance-current.S12");
   // The plan's own statements: the cleared grid's clearance statement belongs to a plan that filters by clearance, and this plan (the ratio of
   // two named measures) does not; the answer says nothing of the file's clearance rule (Jeff: "That's it").
   for (const s of cAll.query.statements) if (!statements.includes(s)) statements.push(s);
@@ -196,26 +197,26 @@ export function answerCurrentClearance(plan: NibrsPlan, period: { from: string; 
       const missing = deps.execute(`SELECT ori, period, n, n_status FROM (${cAll.query.sql}) ORDER BY period`)
         .filter((r) => !["VALUE", "REPORTED_ZERO"].includes(String(r[3]))).map((r) => String(r[1]).slice(0, 7));
       const named = missing.length ? runs(missing) : when;
-      return decline(`No clearance rate is given: no data is available for ${named}.`);
+      return decline(`No clearance rate is given: no data is available for ${named}.`, undefined, "clearance-current.S13");
     }
-    if (!c || c.rep < span0) return decline(`No clearance rate is given: no data is available for ${when}.`);
-    if (!a.sum) return decline(`No clearance rate is given: no ${words} were reported in ${when}.`);
+    if (!c || c.rep < span0) return decline(`No clearance rate is given: no data is available for ${when}.`, undefined, "clearance-current.S14");
+    if (!a.sum) return decline(`No clearance rate is given: no ${words} were reported in ${when}.`, undefined, "clearance-current.S15");
     return deliver(c.sum, a.sum, [`${agencySubject(place.label, place.ori).text} cleared ${rateOf(c.sum, a.sum)}% of the ${words} reported in ${when}.`]);
   }
 
   // A completed year for a state or the nation (P172): every agency that reported at least one month, the same months for both figures.
   if (reported) {
     const every = oris.filter((o) => withHeader.has(o) && (gAll.get(o)?.rep ?? 0) > 0 && gCleared.get(o)?.rep === gAll.get(o)?.rep);
-    if (!every.length) return decline(`No agency in ${where} reported crimes in ${when}.`);
+    if (!every.length) return decline(`No agency in ${where} reported crimes in ${when}.`, undefined, "clearance-current.S16");
     const d = every.reduce((n, o) => n + gAll.get(o)!.sum, 0), c = every.reduce((n, o) => n + gCleared.get(o)!.sum, 0);
-    if (!d) return decline(`No clearance rate is given: no ${words} were reported in ${when}.`);
+    if (!d) return decline(`No clearance rate is given: no ${words} were reported in ${when}.`, undefined, "clearance-current.S17");
     return deliver(c, d, [`${place.kind === "national" ? "The United States" : Where} cleared ${rateOf(c, d)}% of the ${words} reported in ${when}, summed over the ${fmt(every.length)} agencies that reported.`, "Includes all agencies."]);
   }
   // A state or the nation: the Consistent Reporting Agencies, one set for both figures.
   const set =oris.filter((o) => withHeader.has(o) && gAll.get(o)?.val === gAll.get(o)?.months && gAll.get(o)!.months === span0 && gCleared.get(o)?.rep === span0);
-  if (!set.length) return decline(`No agency reported crimes in every month ${span}, so there are no Consistent Reporting Agencies for ${Where}.`);
+  if (!set.length) return decline(`No agency reported crimes in every month ${span}, so there are no Consistent Reporting Agencies for ${Where}.`, undefined, "clearance-current.S18");
   const den = set.reduce((n, o) => n + gAll.get(o)!.sum, 0), num = set.reduce((n, o) => n + gCleared.get(o)!.sum, 0);
-  if (!den) return decline(`No clearance rate is given: no ${words} were reported in ${when}.`);
+  if (!den) return decline(`No clearance rate is given: no ${words} were reported in ${when}.`, undefined, "clearance-current.S19");
   return deliver(num, den, [`${place.kind === "national" ? "The United States" : Where} cleared ${rateOf(num, den)}% of the ${words} reported in ${when}, counting only the ${fmt(set.length)} Consistent Reporting Agencies that reported every month ${span}.`]);
 
   function rateOf(n: number, d: number): string { return String(Math.round((1000 * n) / d) / 10); }
@@ -223,9 +224,9 @@ export function answerCurrentClearance(plan: NibrsPlan, period: { from: string; 
     const value = Math.round((1000 * n) / d) / 10;
     const header0 = `${words[0].toUpperCase()}${words.slice(1)} cleared (%)`;
     const delivered = deliverTable(plan, null, { as: stat.as, header: header0 }, [{ key: null, value, status: "VALUE" }], lines, statements, deps.release.id, readings);
-    if (delivered.contractProblems.length) return decline(NOT_YET, `answer contract: ${delivered.contractProblems.join("; ")}`);
+    if (delivered.contractProblems.length) return decline(NOT_YET, `answer contract: ${delivered.contractProblems.join("; ")}`, "clearance-current.S20");
     // Jeff's answer, whole: the sentence (with the Consistent Reporting Agencies line for a state or the nation) and the source.
     const text = [...lines, "Source: NIBRS."];
-    return { kind: "answer", plan, period, sql: clearedSql, delivered: { ...delivered, text, headline: text[0] } };
+    return explainTag("clearance-current:answerCurrentClearance.ANSWER", { kind: "answer", plan, period, sql: clearedSql, delivered: { ...delivered, text, headline: text[0] } });
   }
 }

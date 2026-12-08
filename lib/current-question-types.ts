@@ -100,8 +100,8 @@ function periodOf(p: Part): CPeriod | null {
 
 const cannot = (p: Part, why: string) => `I can't apply "${p.text.trim()}": ${why} I haven't answered with a number that leaves it out.`;
 
-export const NO_SAMPLE_RATE = "Current Trends uses a sample of agencies, so it has no national or state rate; the Historical tab has FBI rates for the U.S. and every state.";
-export const NO_STATE_RANKING = "Current Trends uses a sample of agencies in each state, so it doesn't rank states; the Historical tab has FBI figures for every state.";
+export const NO_SAMPLE_RATE = "Current Trends uses a sample of agencies, so it has no national or state rate; the Historical Library has FBI rates for the U.S. and every state.";
+export const NO_STATE_RANKING = "Current Trends uses a sample of agencies in each state, so it doesn't rank states; the Historical Library has FBI figures for every state.";
 
 /* ------------------------------------------------------------------ the matcher --------------------------------- */
 
@@ -221,7 +221,7 @@ export function matchCurrentType(ledger: RequestLedger): CurrentTypeDecision {
   }
   if (!measures.length) return { kind: "none" };
   const seriesPlaces = places.length ? (places as CPlace[]) : [{ kind: "national" as const }];
-  if (!places.length) uiNotes.push("No place was named, so this covers the national sample of agencies.");
+  if (!places.length) uiNotes.push("No place was named, so this covers Current Trends.");
   if (measures.length > 1 && seriesPlaces.length > 1) return declineParts(measureParts.slice(1), (p) => cannot(p, "I give one measure for several places, or several measures for one place."));
   if (sort && seriesPlaces.length > 1) return declineParts(of("sort"), (p) => cannot(p, "the most common crime is found for one place at a time."));
   if (periods.length > 1) return declineParts(periodParts.slice(1), (p) => cannot(p, "one period per answer."));

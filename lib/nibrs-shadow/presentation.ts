@@ -344,7 +344,7 @@ function shrPresentation(o: ShrAnswer, places: PlaceIndex): Presentation {
   const titleParts: TitleParts = { places: placeTitle, measure: what, ratePer: null, groupings, period: titlePeriod(o.period, q.grain === "year"),
     partialLastYear: null, rollingMonths: q.rolling?.months ?? null,
     ranking: q.ranking ? `cities${q.ranking.minPopulation ? ` of ${fmt(q.ranking.minPopulation)}+` : ""} with ${q.ranking.direction === "top" ? (q.share ? "the highest" : "the most") : (q.share ? "the lowest" : "the fewest")}` : null };
-  const who = q.place.kind === "agency" ? reporter(places, [q.place, ...(q.places ?? [])].flatMap((x) => (x.kind === "agency" ? [x.ori] : []))) : `the agencies of ${q.place.kind === "state" ? (STATE_NAMES[q.place.code] ?? q.place.code) : "the United States"} that filed Homicide Reports`;
+  const who = q.place.kind === "agency" ? reporter(places, [q.place, ...(q.places ?? [])].flatMap((x) => (x.kind === "agency" ? [x.ori] : []))) : `the agencies of ${q.place.kind === "state" ? (STATE_NAMES[q.place.code] ?? q.place.code) : "the United States"} that filed SHR`;
   const table = o.delivered.table;
   const single = table.rows.length === 1 && table.columns.length === 1 && typeof table.rows[0][0] === "number";
   const when = whenWords(o.period, q.grain === "total" ? null : q.grain);

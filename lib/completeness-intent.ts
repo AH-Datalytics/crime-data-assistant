@@ -54,7 +54,7 @@ export function buildCompletenessAnswer(source: CompletenessSource, rows: Comple
     if (!latest) return "Current Trends reports monthly data, but no reporting period was found in the available source data.";
     const period = latest.year + "-" + String(latest.month).padStart(2, "0");
     return requestedYear != null && requestedYear >= currentYear
-      ? requestedYear + " Current Trends data is in progress and incomplete; the latest available monthly period is " + period + "."
+      ? requestedYear + " Current Trends is in progress and incomplete; the latest available monthly period is " + period + "."
       : "Current Trends reports monthly data. The latest available period is " + period + ", and the most recent months may be incomplete as agencies continue reporting.";
   }
   const summary = latestCompleteYear(rows, currentYear);

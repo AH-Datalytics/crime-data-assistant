@@ -457,8 +457,8 @@ function w6(f: WhyAnswerFacts): string {
   if (!out.length && sampleRows.length) {
     const first = String(sampleRows[0].note).match(/^(\d+) of (\d+)/)!;
     out.push(sampleRows.length === 1
-      ? `National figures here are totals over the ${first[2]} agencies in the Current Trends national sample that reported every requested offense in a month; ${first[1]} of ${first[2]} reported for ${ymLabel(String(sampleRows[0].period))}. They are not national estimates.`
-      : `National figures here are totals over the ${first[2]} agencies in the Current Trends national sample that reported every requested offense in a month; each row says how many of them reported. They are not national estimates.`);
+      ? `National figures here are totals over the ${first[2]} agencies in Current Trends that reported every requested offense in a month; ${first[1]} of ${first[2]} reported for ${ymLabel(String(sampleRows[0].period))}. They are not national estimates.`
+      : `National figures here are totals over the ${first[2]} agencies in Current Trends that reported every requested offense in a month; each row says how many of them reported. They are not national estimates.`);
   }
   // Round 3 (R3.2'): one sentence per method, over the union of the places its facts name.
   const methods = new Map<string, Extract<WhyFact, { kind: "rate" }>>();

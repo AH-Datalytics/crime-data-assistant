@@ -83,7 +83,7 @@ export const SHR_PROFILE: SourceProfile = {
   latestMonth: "month_before_release",
   vocabulary: { terms: { murder: ["murders", "homicides", "killings"] }, not: { murder: ["shootings"] } },
   name: { short: "Homicide Reports", long: "the FBI's Supplementary Homicide Reports", reportedToShort: "the FBI", reportedToLong: "the FBI's Supplementary Homicide Reports",
-    asPublished: null, sourceLine: "Source: FBI Supplementary Homicide Reports." },
+    asPublished: null, sourceLine: "Source: SHR." },
 };
 /** The live sources (NIBRS and Historical, which includes the historical file's state and national figures). */
 export const PROFILES: Readonly<Partial<Record<SourceId, SourceProfile>>> = {
@@ -132,7 +132,7 @@ export const PROFILES: Readonly<Partial<Record<SourceId, SourceProfile>>> = {
   rtci: {
     units: ["offenses", "victims"],
     grain: { finest: "month", partial: "named_by_months" },
-    coverage: { published: true, cohortView: { label: "Consistent Reporting Agencies", definition: "the agencies in Crime Index's Current Trends sample, which reported every month", levels: ["state", "national"] } },
+    coverage: { published: true, cohortView: { label: "Consistent Reporting Agencies", definition: "the Current Trends agencies that reported every month", levels: ["state", "national"] } },
     rateBasis: "computed",
     breakdowns: [],
     caveats: ["blank_not_available"],
@@ -145,7 +145,7 @@ export const PROFILES: Readonly<Partial<Record<SourceId, SourceProfile>>> = {
     },
     // "Reported to Crime Index" says whose figures they are; "as published by Crime Index" beside it said it twice
     // (redesign test, coordinator 2026-11-04).
-    name: { short: "Current Trends", long: "Crime Index's Current Trends data", reportedToShort: "Crime Index", reportedToLong: "Crime Index",
+    name: { short: "Current Trends", long: "Current Trends", reportedToShort: "Crime Index", reportedToLong: "Crime Index",
       asPublished: null, sourceLine: "Source: Crime Index." },
   },
   shr: SHR_PROFILE,

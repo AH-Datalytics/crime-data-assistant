@@ -1712,7 +1712,7 @@ NEVER confidently state that a city "is" in the dataset unless you have verified
 When your results include the current year (${NIBRS.currentYear}) or the most recent 2–3 months of ANY year, ALWAYS note in your explanation that recent data is incomplete because agencies submit on different schedules. When results include last year (${NIBRS.lastFullYear}), note that it may be preliminary. This is MANDATORY — never omit it. Example: "Note: ${NIBRS.currentYear} data is incomplete (year in progress), and the most recent months may show lower counts as agencies continue to submit. ${NIBRS.lastFullYear} data may also be preliminary."
 
 ## CROSS-TAB SUGGESTIONS
-This tool is the **NIBRS** tab, covering FBI NIBRS incident-level data from ${NIBRS.minYear}–${NIBRS.maxYear}.
+This tab is the **NIBRS** tab, covering FBI NIBRS incident-level data from ${NIBRS.minYear}–${NIBRS.maxYear}.
 
 **When the question is outside NIBRS scope** — set sql to null and suggest the right tab:
 - **Pre-1991 data, long-term historical trends, or staffing/officer data** → "NIBRS data starts in 1991. For historical data going back to the 1930s or staffing information, try the [Historical Library](/?tab=historical) tab."

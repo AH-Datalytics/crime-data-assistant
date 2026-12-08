@@ -113,10 +113,10 @@ const a = answerShr(byYear, build, stub((s) => (/shr_agency_year/.test(s) ? [[20
 assert.ok(a.kind === "shr", JSON.stringify(a));
 if (a.kind === "shr") {
   assert.deepEqual(a.delivered.table.rows, [["2016", 5], ["2017", 0], ["2018", 3], ["2019", null]]);
-  assert.ok(a.delivered.text.includes("A blank year is one in which Houston, Texas filed no Homicide Reports."), JSON.stringify(a.delivered.text));
+  assert.ok(a.delivered.text.includes("A blank year is one in which Houston, Texas filed no SHR."), JSON.stringify(a.delivered.text));
   assert.ok(a.delivered.text.some((t) => /justifiable homicides .* are left out/.test(t)));
   assert.ok(!a.delivered.text.some((t) => /first offender's/.test(t)), "no weapon, relationship or circumstance asked");
-  assert.equal(a.delivered.text[a.delivered.text.length - 1], "Source: FBI Supplementary Homicide Reports.");
+  assert.equal(a.delivered.text[a.delivered.text.length - 1], "Source: SHR.");
 }
 assert.ok(seen.some((s) => /agency_crime\.parquet'\) WHERE ori = 'TXHPD0000' AND murder_total = 0 AND year IN \(2017, 2019\)/.test(s)));
 // Jeff 2026-11-11: a filing year under 90% of the murders reported to the FBI is said, never adjusted, never as
@@ -126,19 +126,19 @@ const chiStub = (s2: string) => (/shr_agency_year/.test(s2) ? [2017, 2018, 2019,
   : /murder_total IS NOT NULL/.test(s2) ? [[2017, 653], [2018, 567], [2019, 492], [2020, 700], [2021, 804]]
   : /agency_crime/.test(s2) ? [] : [[2017, 519], [2018, 566], [2019, 495], [2020, 640], [2021, 370]]);
 const many = answerShr({ ...chi, from: "2017-01", to: "2021-12" }, build, chiStub, hist);
-assert.ok(many.kind === "shr" && many.delivered.text.includes("Chicago's Homicide Reports cover less than 90% of the murders reported to the FBI in 2017 (79%) and 2021 (46%)."), JSON.stringify(many));
+assert.ok(many.kind === "shr" && many.delivered.text.includes("Chicago's SHR covers less than 90% of the murders reported to the FBI in 2017 (79%) and 2021 (46%)."), JSON.stringify(many));
 const one = answerShr({ ...chi, from: "2021-01", to: "2021-12", grain: "total" }, build, chiStub, hist);
-assert.ok(one.kind === "shr" && one.delivered.text.includes("Chicago's Homicide Reports for 2021 cover 370 of the 804 murders reported to the FBI."), JSON.stringify(one));
+assert.ok(one.kind === "shr" && one.delivered.text.includes("Chicago's SHR for 2021 covers 370 of the 804 murders reported to the FBI."), JSON.stringify(one));
 const half = answerShr({ ...chi, from: "2021-01", to: "2021-06", grain: "total" }, build, chiStub, hist);
-assert.ok(half.kind === "shr" && half.delivered.text.includes("Chicago's Homicide Reports for 2021 cover 370 of the 804 murders reported to the FBI."), "part of a short year (03.1)");
+assert.ok(half.kind === "shr" && half.delivered.text.includes("Chicago's SHR for 2021 covers 370 of the 804 murders reported to the FBI."), "part of a short year (03.1)");
 const fine = answerShr({ ...chi, from: "2018-01", to: "2019-12" }, build, chiStub, hist);
-assert.ok(fine.kind === "shr" && !fine.delivered.text.some((t) => /Homicide Reports (?:for d{4} )?cover/.test(t)) && !fine.delivered.text.some((t) => /Crime Index/.test(t)));
+assert.ok(fine.kind === "shr" && !fine.delivered.text.some((t) => /SHR (?:for d{4} )?covers?/.test(t)) && !fine.delivered.text.some((t) => /Crime Index/.test(t)));
 // A total over a gap is blank.
 const total = answerShr({ ...byYear, grain: "total" }, build, (s) => (/shr_agency_year/.test(s) ? [[2016, 1, []]] : /agency_crime/.test(s) ? [] : [[8]]), hist);
 assert.ok(total.kind === "shr" && total.delivered.table.rows[0][0] === null);
 // No filing at all: said, not a table of blanks.
 const none = answerShr(byYear, build, () => [], hist);
-assert.ok(none.kind === "shr-decline" && /filed no Homicide Reports/.test(none.explanation));
+assert.ok(none.kind === "shr-decline" && /filed no SHR/.test(none.explanation));
 
 // A national breakdown by weapon with shares (S2, S5): SHR's codes in its order; blank and codes outside its lists are
 // Unknown; each year's filing agencies and covered share.
@@ -164,7 +164,7 @@ const empty = answerShr({ ...nat, breakdown: { dim: "victim.sex" } }, build, (sq
 assert.ok(empty.kind === "shr" && JSON.stringify(empty.delivered.table.rows) === '[["Male",0,null],["Female",0,null],["Unknown",0,null]]', JSON.stringify(empty));
 // J1, option A, in words.
 const e = answerShr({ ...nat, breakdown: null, share: false, from: "1985-01", to: "1990-12", askedFrom: "1976" }, build, (s) => (/shr_agency_year/.test(s) ? [1985, 1986, 1987, 1988, 1989, 1990].map((y) => [y, 10, []]) : [[100]]));
-assert.ok(e.kind === "shr" && e.delivered.text.includes("Homicide Reports here start in 1985, so 1976 through 1984 aren't included."));
+assert.ok(e.kind === "shr" && e.delivered.text.includes("SHR here starts in 1985, so 1976 through 1984 aren't included."));
 // SHR-B: the nation's cities ranked by a murder detail, from Homicide Reports. Only cities that filed in every year are
 // ranked; a share needs a murder victim; a count of 0 is a real 0.
 // Crime Index writes Nebraska as NB: shown as NE (the ORI table's own).
@@ -179,10 +179,10 @@ if (ranked.kind === "shr") {
   assert.deepEqual(ranked.delivered.table.rows, [["DALLAS, TX", 90], ["OMAHA, NE", 90], ["HOUSTON, TX", 80], ["NEW YORK, NY", 40]], "Chicago filed nothing and Philadelphia has no victim: neither is ranked");
   // A title that reads back the question (Jeff 2026-11-17), then plain notes, then the source.
   assert.equal(ranked.delivered.text[0], "Cities With the Highest Share of Murder Victims Killed With a Firearm, Population 250,000 or More, 2024");
-  assert.equal(ranked.delivered.text[1], "City agencies that filed Homicide Reports in 2024 and had at least one murder victim are ranked, and ties are ordered by agency name.");
+  assert.equal(ranked.delivered.text[1], "City agencies that filed SHR in 2024 and had at least one murder victim are ranked, and ties are ordered by agency name.");
   assert.ok(ranked.delivered.text.includes("Share = the city's victims with this detail out of all its murder victims in the period."));
   assert.ok(!ranked.delivered.text.some((t) => /CHICAGO|Not ranked/.test(t)), "no left-out city is named");
-  assert.ok(ranked.delivered.text.some((t) => t === "Not every city has Homicide Reports data, and cities with no data in this period are not ranked."), JSON.stringify(ranked.delivered.text));
+  assert.ok(ranked.delivered.text.some((t) => t === "Not every city has SHR data, and cities with no data in this period are not ranked."), JSON.stringify(ranked.delivered.text));
   assert.equal(ranked.meaning.statistic, "rank");
   assert.deepEqual(ranked.question.ranking, { direction: "top", limit: 20, minPopulation: 250000 });
 }
@@ -259,7 +259,7 @@ if (rolled.kind === "shr") {
 // 2018 filed nothing: 2019's windows that reach 2018 are blank, January 2019 through November 2019; December 2019 is its own 12 months.
 const gapped = answerShr(rollQ, build, rollStub([2019]));
 assert.ok(gapped.kind === "shr" && gapped.delivered.table.rows.slice(0, 11).every((r) => r[1] === null) && JSON.stringify(gapped.delivered.table.rows[11]) === '["2019-12",36]', JSON.stringify(gapped));
-if (gapped.kind === "shr") assert.ok(gapped.delivered.text.some((t) => t === "No total for January 2019 to November 2019: a month in its window has no Homicide Reports."), JSON.stringify(gapped.delivered.text));
+if (gapped.kind === "shr") assert.ok(gapped.delivered.text.some((t) => t === "No total for January 2019 to November 2019: a month in its window has no SHR."), JSON.stringify(gapped.delivered.text));
 // Nothing filed anywhere in the span: said, as for any total.
 assert.equal(answerShr(rollQ, build, rollStub([])).kind, "shr-decline");
 // Windows reaching before 1985 are blank, not 0.

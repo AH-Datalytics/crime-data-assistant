@@ -29,7 +29,7 @@ export function adaptEngineResponse(req: EngineRequest, response: unknown, relea
     return { ...base, explanation: text.join("\n\n"), title, columns, rows, rowCount: rows.length, chartConfig: (r.chart ?? null) as QueryResponse["chartConfig"] };
   }
   const words = kind === "clarify"
-    ? [typeof r.about === "string" ? `Which ${r.about.replace(/^which /i, "")}?` : "", ...strings([r.note])].filter(Boolean)
+    ? [typeof r.about === "string" ? (/\?$/.test(r.about) ? r.about : `Which ${r.about.replace(/^which /i, "")}?`) : "", ...strings([r.note])].filter(Boolean)
     : strings([typeof r.text === "string" ? r.text : undefined, ...(Array.isArray(r.text) ? r.text : [])]);
   return { ...base, explanation: words.join("\n\n") || "The engine has no answer to give for this question.", title: "", columns: [], rows: [], rowCount: 0, chartConfig: null };
 }

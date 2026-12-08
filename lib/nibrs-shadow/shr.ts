@@ -31,9 +31,10 @@ import { rankAgencies } from "../nibrs-plan/transforms";
 import { titleCase } from "./titles";
 import { agencySubject, seriesTitle, titleTimeframe } from "./headline";
 import { firstNeeded, rollingSums, unknownRuns } from "./rolling";
+import { explainTag } from "./explain";
 
 export const SHR_FIRST_YEAR = 1985;
-export const SHR_SOURCE = "Source: FBI Supplementary Homicide Reports.";
+export const SHR_SOURCE = "Source: SHR.";
 
 /** Where the SHR release is: its canonical tables, release id, latest month and the crosswalk it mapped agencies with. */
 export type ShrBuild = { root: string; release: string; latestMonth: string; crosswalk: string };
@@ -366,7 +367,7 @@ export function answerShr(sq: ShrQuestion, build: ShrBuild, execute: (sql: strin
   const counted = (y: number) => filed.has(y) || properZero.has(y);
   const where = sq.place.kind === "agency" ? sq.place.label : sq.place.kind === "state" ? stateName(sq.place.code) : "The United States";
   if (!Array.from({ length: toY - fromY + 1 }, (_, i) => fromY + i).some(counted))
-    return { kind: "shr-decline", explanation: `${where === "The United States" ? "No agency" : where} filed no Homicide Reports for ${periodWords(sq.from, sq.to)}${sq.place.kind === "agency" ? "" : " in this place"}.` };
+    return { kind: "shr-decline", explanation: `${where === "The United States" ? "No agency" : where} filed no SHR for ${periodWords(sq.from, sq.to)}${sq.place.kind === "agency" ? "" : " in this place"}.` };
   // A rate counts the victims of the agencies in its denominator only: filers with a population row (Jeff 2026-11-26).
   const rateMatch = sq.rate && hist && sq.place.kind !== "agency" ? { root: hist.root, lastYear: hist.lastYear } : undefined;
   const got = execute(shrSql(sq, build, rateMatch));
@@ -453,7 +454,9 @@ export function answerShr(sq: ShrQuestion, build: ShrBuild, execute: (sql: strin
   const what = shrWhat(sq);
   // One figure (no breakdown, no year or month): a sentence. Anything with a table or chart: a title that reads the question back.
   const lone = !sq.breakdown && sq.grain !== "year" && sq.grain !== "month" && rows.length === 1 && typeof rows[0][rows[0].length - 1] === "number" ? (rows[0][rows[0].length - 1] as number) : null;
-  const subject = sq.place.kind === "agency" ? agencySubject(sq.place.label, sq.place.ori).text : where;
+  // Jeff 2026-12-06 (via Coordinator): the city is "New York City", as everywhere else, never "New York".
+  const subject0 = sq.place.kind === "agency" ? agencySubject(sq.place.label, sq.place.ori).text : where;
+  const subject = subject0 === "New York" && sq.place.kind === "agency" && sq.place.label === "New York, New York" ? "New York City" : subject0;
   const groupBy = [sq.grain === "year" ? "year" : sq.grain === "month" ? "month" : null, sq.breakdown ? DIM_WORDS[sq.breakdown.dim] : null, sq.breakdown2 ? DIM_WORDS[sq.breakdown2.dim] : null].filter(Boolean).join(" and ");
   const text = [lone !== null ? (sq.rate ? `${subject} had ${lone} ${what} per 100,000 people in ${span}.` : `${subject} had ${fmt(lone)} ${what} in ${span}.`)
       : seriesTitle(span, `${what}${sq.rate ? " per 100,000 people" : ""}`, groupBy || "Period", where),
@@ -466,7 +469,7 @@ export function answerShr(sq: ShrQuestion, build: ShrBuild, execute: (sql: strin
     const guns = cats.filter((c) => ["11", "12", "13", "14", "15"].includes(c.code)).reduce((s, c) => s + (valueOf(periods[0], c.code) ?? 0), 0);
     if (total) text.splice(1, 0, `Firearms (handguns, rifles, shotguns, other guns and firearms of a type not stated) are ${Math.round((guns * 1000) / total) / 10}% of the ${what}.`);
   }
-  if (sq.askedFrom) text.push(`Homicide Reports here start in 1985, so ${sq.askedFrom} through 1984 aren't included.`);
+  if (sq.askedFrom) text.push(`SHR here starts in 1985, so ${sq.askedFrom} through 1984 aren't included.`);
   text.push(sq.measure === "murder" ? "Murders are murder and nonnegligent manslaughter; justifiable homicides (a felon killed by police or by a private citizen) are left out."
     : sq.measure === "homicide" ? "Homicides are murder, nonnegligent manslaughter and negligent manslaughter; justifiable homicides (a felon killed by police or by a private citizen) are left out."
     : sq.measure === "homicide_all" ? "All homicides are murder, nonnegligent manslaughter, negligent manslaughter and justifiable homicides (a felon killed by police or by a private citizen)."
@@ -477,30 +480,30 @@ export function answerShr(sq: ShrQuestion, build: ShrBuild, execute: (sql: strin
   for (const n of sq.notes ?? []) text.push(n);
   if (sq.place.kind === "agency") {
     const gaps = periods.filter((p) => blankPeriod(p)).map((p) => p.year);
-    if (gaps.length) text.push(`A blank ${sq.grain === "month" ? "month" : "year"} is one in which ${sq.place.label} filed no Homicide Reports.`);
+    if (gaps.length) text.push(`A blank ${sq.grain === "month" ? "month" : "year"} is one in which ${sq.place.label} filed no SHR.`);
     if (hist) { const note = partialNote(sq, build, execute, hist, filed); if (note) text.push(note); }
   } else {
     // S2: the filing agencies, how many, and the share of Crime Index's population they cover; nothing estimated.
-    text.push(`A ${sq.place.kind === "state" ? "state" : "national"} total here is the sum of what the agencies that filed Homicide Reports reported; nothing is estimated for agencies that didn't.`);
+    text.push(`A ${sq.place.kind === "state" ? "state" : "national"} total here is the sum of what the agencies that filed SHR reported; nothing is estimated for agencies that didn't.`);
     const years = Array.from({ length: toY - fromY + 1 }, (_, i) => fromY + i);
     const share = hist ? coverageShares(sq, filed, years, hist, execute) : new Map<number, number>();
     for (const y of years) {
       const f = filed.get(y);
-      if (!f) { text.push(`${y}: no agency filed Homicide Reports.`); continue; }
+      if (!f) { text.push(`${y}: no agency filed SHR.`); continue; }
       const s = share.get(y);
       text.push(`${y}: ${fmt(f.agencies)} agencies filed${s !== undefined ? `, covering ${s}% of the population Crime Index lists for ${sq.place.kind === "state" ? stateName(sq.place.code) : "the United States"}` : ""}.`);
     }
   }
   text.push(SHR_SOURCE);
   const period = { from: sq.from, to: sq.to };
-  return {
+  return explainTag("shr:answerShr.DELIVER_SHR", {
     kind: "shr", question: sq, period,
     meaning: { source: "shr", places: [sq.place], filters: sq.filters.map(filterWords), measures: [{ name: sq.measure, unit: sq.unit === "victims" ? "victim" : "offender" }],
       period, groupings: [...(sq.grain !== "total" ? [sq.grain] : []), ...(sq.breakdown ? [sq.breakdown.dim] : []), ...(sq.breakdown2 ? [sq.breakdown2.dim] : [])], statistic: "count",
       ...(sq.rate ? { denominator: "the Crime Index population of the agencies that reported, per 100,000" } : {}) },
     delivered: { table: { columns, rows }, text },
     read: { table: `${sq.unit === "victims" ? "shr_victim" : "shr_offender"} + shr_record`, release: build.release },
-  };
+  });
 }
 
 /**
@@ -523,10 +526,10 @@ function partialNote(sq: ShrQuestion, build: ShrBuild, execute: (sql: string) =>
   const short = whole.flatMap((y) => { const c = ci.get(y), s = shr.get(y) ?? 0; return c && c > 0 && s < 0.9 * c ? [{ y, s, c }] : []; });
   if (!short.length) return null;
   const city = sq.place.label.split(",")[0];
-  if (fromY === toY) return `${city}'s Homicide Reports for ${short[0].y} cover ${fmt(short[0].s)} of the ${fmt(short[0].c)} murders reported to the FBI.`;
+  if (fromY === toY) return `${city}'s SHR for ${short[0].y} covers ${fmt(short[0].s)} of the ${fmt(short[0].c)} murders reported to the FBI.`;
   const items = short.map(({ y, s, c }) => `${y} (${Math.round((s * 100) / c)}%)`);
   const list = items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}` : items[0];
-  return `${city}'s Homicide Reports cover less than 90% of the murders reported to the FBI in ${list}.`;
+  return `${city}'s SHR covers less than 90% of the murders reported to the FBI in ${list}.`;
 }
 
 /** Each year's share of Crime Index's population that the filing agencies cover (S2), one decimal. */
@@ -640,9 +643,9 @@ export function answerShrRanking(rk: ShrRanking, build: ShrBuild, hist: Historic
   const floor = (rk.minPopulation ? ` with a population of ${fmt(rk.minPopulation)} or more` : "") + (rk.minTotal ? ` and at least ${fmt(rk.minTotal)} murder victims` : "");
   const years = periodWords(rk.from, rk.to);
   if (!entries.length) return { kind: "shr-decline", explanation: `Crime Index has no city agencies${floor} to rank for ${years}.` };
-  if (!entries.some((e) => e.filedAll)) return { kind: "shr-decline", explanation: `No city agency${floor} filed Homicide Reports in every year of ${years}.` };
+  if (!entries.some((e) => e.filedAll)) return { kind: "shr-decline", explanation: `No city agency${floor} filed SHR in every year of ${years}.` };
   const { ranked, tie } = rankAgencies(entries, rk.direction, rk.limit);
-  if (!ranked.length) return { kind: "shr-decline", explanation: `None of the cities${floor} that filed Homicide Reports in ${years} has a murder victim to rank.` };
+  if (!ranked.length) return { kind: "shr-decline", explanation: `None of the cities${floor} that filed SHR in ${years} has a murder victim to rank.` };
   const unitWords = shrUnitWords(sq);
   // A weapon reads "killed with a firearm"; an age "aged 13 to 19" (Jeff 2026-11-15).
   const detail = rk.filters.map(filterWords).join(" ").replace(/^victims (?=aged)/, "").replace(/ victims (?=aged)/, " ").replace(/\bwith a /, "killed with a ");
@@ -651,10 +654,10 @@ export function answerShrRanking(rk: ShrRanking, build: ShrBuild, hist: Historic
   const andList = (xs: string[]) => (xs.length > 2 ? `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}` : xs.join(" and "));
   // A title that reads back the question's datapoints (Jeff 2026-11-17), then plain notes, then the source line.
   const text = [`${titleCase(`cities with the ${most} ${what}`)}${rk.minPopulation ? `, Population ${fmt(rk.minPopulation)} or More` : ""}${rk.minTotal ? `, at Least ${fmt(rk.minTotal)} Murder Victims` : ""}, ${titleTimeframe(years)}`,
-    `City agencies that filed Homicide Reports in ${fromY === toY ? fromY : `every year from ${fromY} to ${toY}`}${rk.share ? " and had at least one murder victim" : ""} are ranked, and ties are ordered by agency name.`];
+    `City agencies that filed SHR in ${fromY === toY ? fromY : `every year from ${fromY} to ${toY}`}${rk.share ? " and had at least one murder victim" : ""} are ranked, and ties are ordered by agency name.`];
   if (tie) { const nth = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] ?? "th"}`; text.push(`${andList(tie.names)} tie for ${nth(tie.position)}, so ${tie.shown} agencies are shown.`); }
   // Jeff 2026-11-15: no left-out city is named; one plain note.
-  text.push("Not every city has Homicide Reports data, and cities with no data in this period are not ranked.");
+  text.push("Not every city has SHR data, and cities with no data in this period are not ranked.");
   text.push(rk.measure === "murder" ? "Murders are murder and nonnegligent manslaughter; justifiable homicides (a felon killed by police or by a private citizen) are left out."
     : rk.measure === "homicide_all" ? "All homicides are murder, nonnegligent manslaughter, negligent manslaughter and justifiable homicides (a felon killed by police or by a private citizen)."
     : "Homicides are murder, nonnegligent manslaughter and negligent manslaughter; justifiable homicides (a felon killed by police or by a private citizen) are left out.");
@@ -665,13 +668,13 @@ export function answerShrRanking(rk: ShrRanking, build: ShrBuild, hist: Historic
   const period = { from: rk.from, to: rk.to };
   const table: ResultTable = { columns: [{ binding: { kind: "grouping", dimension: "geo.agency" }, header: "Agency" }, { binding: { kind: "statistic", as: rk.share ? "share" : "count" }, header }],
     rows: ranked.map((a) => [a.name, a.value]) };
-  return {
+  return explainTag("shr:answerShrRanking.DELIVER_SHR", {
     kind: "shr", question: sq, period,
     meaning: { source: "shr", places: [{ kind: "national" }], filters: [...sq.filters.map(filterWords), ...(rk.minPopulation ? [`population ${fmt(rk.minPopulation)} or more`] : []), "city agencies"],
       measures: [{ name: rk.measure, unit: "victim" }], period, groupings: ["agency"], statistic: "rank", rank: { by: what, direction: rk.direction, limit: rk.limit } },
     delivered: { table, text },
     read: { table: "shr_victim + shr_record + shr_agency_year", release: build.release },
-  };
+  });
 }
 
 /**
@@ -697,7 +700,7 @@ function answerShrRolling(sq: ShrQuestion, build: ShrBuild, execute: (sql: strin
   const where = sq.place.kind === "agency" ? sq.place.label : sq.place.kind === "state" ? stateName(sq.place.code) : "The United States";
   const shownYears = Array.from({ length: Number(sq.to.slice(0, 4)) - Number(sq.from.slice(0, 4)) + 1 }, (_, i) => Number(sq.from.slice(0, 4)) + i);
   if (!shownYears.some(counted) && !Array.from({ length: toY - fromY + 1 }, (_, i) => fromY + i).some(counted))
-    return { kind: "shr-decline", explanation: `${where === "The United States" ? "No agency" : where} filed no Homicide Reports for ${periodWords(sq.from, sq.to)}${sq.place.kind === "agency" ? "" : " in this place"}.` };
+    return { kind: "shr-decline", explanation: `${where === "The United States" ? "No agency" : where} filed no SHR for ${periodWords(sq.from, sq.to)}${sq.place.kind === "agency" ? "" : " in this place"}.` };
   const got = new Map<string, number>();
   for (const r of execute(shrSql(base, build))) got.set(`${r[0]}-${String(r[1]).padStart(2, "0")}`, Number(r[2]));
   const cells: { ym: string; value: number | null }[] = [];
@@ -711,25 +714,25 @@ function answerShrRolling(sq: ShrQuestion, build: ShrBuild, execute: (sql: strin
     `Each month shows the total of that month and the ${n - 1} months before it.`,
     "Counts are the homicides agencies reported to the FBI, each victim counted."];
   const blank = unknownRuns(rows);
-  if (blank.length) text.push(`No total for ${blank.map((r) => (r.length > 1 ? `${monthLabel(r[0])} to ${monthLabel(r[r.length - 1])}` : monthLabel(r[0]))).join(", ")}: a month in its window has no Homicide Reports.`);
+  if (blank.length) text.push(`No total for ${blank.map((r) => (r.length > 1 ? `${monthLabel(r[0])} to ${monthLabel(r[r.length - 1])}` : monthLabel(r[0]))).join(", ")}: a month in its window has no SHR filing.`);
   text.push(sq.measure === "murder" ? "Murders are murder and nonnegligent manslaughter; justifiable homicides (a felon killed by police or by a private citizen) are left out."
     : sq.measure === "homicide" ? "Homicides are murder, nonnegligent manslaughter and negligent manslaughter; justifiable homicides (a felon killed by police or by a private citizen) are left out."
     : sq.measure === "homicide_all" ? "All homicides are murder, nonnegligent manslaughter, negligent manslaughter and justifiable homicides (a felon killed by police or by a private citizen)."
     : "Justifiable homicides are felons killed by police or by a private citizen, as the agencies reported them.");
   if (sq.filters.some((f) => RECORD_DIMS.has(f.dim))) text.push("The weapon, relationship and circumstance are the first offender's, counted for each of the incident's victims, as in the FBI's tables.");
-  if (sq.place.kind !== "agency") text.push(`A ${sq.place.kind === "state" ? "state" : "national"} total here is the sum of what the agencies that filed Homicide Reports reported; nothing is estimated for agencies that didn't.`);
+  if (sq.place.kind !== "agency") text.push(`A ${sq.place.kind === "state" ? "state" : "national"} total here is the sum of what the agencies that filed SHR reported; nothing is estimated for agencies that didn't.`);
   for (const nt of (sq as { notes?: string[] }).notes ?? []) text.push(nt);
   text.push(SHR_SOURCE);
   const period = { from: sq.from, to: sq.to };
   const columns: ResultTable["columns"] = [{ binding: { kind: "grouping", dimension: "time.month" }, header: "Month", ordered: true as const },
     { binding: { kind: "statistic", as: "count" }, header: `Rolling ${n}-month ${what}` }];
-  return {
+  return explainTag("shr:answerShrRolling.DELIVER_SHR", {
     kind: "shr", question: sq, period,
     meaning: { source: "shr", places: [sq.place], filters: sq.filters.map(filterWords), measures: [{ name: sq.measure, unit: sq.unit === "victims" ? "victim" : "offender" }],
       period, groupings: ["month"], statistic: "count" },
     delivered: { table: { columns, rows: rows.map((r) => [r.ym, r.value]) }, text },
     read: { table: `${sq.unit === "victims" ? "shr_victim" : "shr_offender"} + shr_record`, release: build.release },
-  };
+  });
 }
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const monthLabel = (ym: string) => `${MONTH_NAMES[Number(ym.slice(5, 7)) - 1]} ${ym.slice(0, 4)}`;

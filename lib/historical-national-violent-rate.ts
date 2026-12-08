@@ -120,7 +120,7 @@ export function buildHistoricalNationalViolentRatePlan(question: string): Histor
     explanation: "U.S. national violent crime rate by year.",
     columns: ["year", "violent_crime_rate"],
     chartConfig: { type: "line", xAxis: "year", yAxis: ["violent_crime_rate"], title: "U.S. Violent Crime Rate by Year", yAxisLabel: "Violent crimes per 100,000" },
-    chartMeta: { source: "FBI SRS", agencyCount: 0, population: null },
+    chartMeta: { source: "FBI Historical Library", agencyCount: 0, population: null },
     guardrail: "deterministic-historical-national-violent-rate",   // literal: the taxonomy enumerates families by it (= NATIONAL_VIOLENT_RATE_GUARDRAIL)
   };
 }

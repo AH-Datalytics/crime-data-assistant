@@ -41,6 +41,9 @@
  *   places     "combined", "together", "altogether" with several places -> `combined` (one total of the agencies).
  *              "large" or "big" before "cities" -> `largeCities` (P08: 250,000 residents or more), the word removed.
  */
+import { explainTrace, explainCaught, explainRegion } from "./explain";
+import fs from "node:fs";
+import path from "node:path";
 import type { RequestLedger } from "../request-accounting";
 import { accountNibrsRequest } from "../nibrs-request-accounting";
 import { checkReaderClock } from "../reader-deadline";
@@ -107,11 +110,13 @@ export type PersonAttr = "sex" | "race" | "ethnicity" | "age";
 export type People = {
   by: { who: "offender" | "arrestee"; attr: PersonAttr; paired: boolean } | null;
   where: ({ who: "victim" | "offender" | "arrestee"; attr: "age"; range: [number, number]; paired: boolean } | { who: "offender"; attr: "relationship"; values: string[]; paired: true })[];
-  ask: "young adults" | "attackers" | "victims or offenders" | null;
+  ask: "young adults" | "attackers" | "victims or offenders" | "juvenile words" | null;
   /** A person named for a unit that does not record them ("arrests ... by victim race"): declined, never re-read. */
   unsupported?: string;
   /** "teen" or "teenage" was the word (ages 13 to 19 for a Homicide Reports ranking), not "juvenile" or "minor". */
   teen?: boolean;
+  /** The bare age word the "juvenile words" ask is about, as the user wrote it. */
+  ageWord?: string;
   /** The age words the reader took out, with the text that followed each: put back where a question is restated to the user. */
   restore?: { word?: string; anchor?: string; article?: string; phrase?: string; swap?: { from: string; to: string } }[];
 };
@@ -149,6 +154,57 @@ export type ReadQuestion = Flags & { question: string; text: string; ledger: Req
 const STATE_WORD = new RegExp(`^(?:${'Alabama|Alaska|Arizona|Arkansas|California|Colorado|Connecticut|Delaware|Florida|Georgia|Hawaii|Idaho|Illinois|Indiana|Iowa|Kansas|Kentucky|Louisiana|Maine|Maryland|Massachusetts|Michigan|Minnesota|Mississippi|Missouri|Montana|Nebraska|Nevada|Ohio|Oklahoma|Oregon|Pennsylvania|Tennessee|Texas|Utah|Vermont|Virginia|Washington|Wisconsin|Wyoming'})$`, "i");
 // B1: the state named after a county police department ("Cook County police department in Illinois") is that county's state, not a second place.
 const STATE_ALT = Object.values(STATE_NAME_BY_CODE).sort((x, y) => y.length - x.length).join("|");
+const STATE_BIGGEST: Record<string, string> = { alabama: "Huntsville", alaska: "Anchorage", arizona: "Phoenix", arkansas: "Little Rock", california: "Los Angeles", colorado: "Denver", connecticut: "Bridgeport", delaware: "Wilmington", florida: "Jacksonville", georgia: "Atlanta", hawaii: "Honolulu", idaho: "Boise", illinois: "Chicago", indiana: "Indianapolis", iowa: "Des Moines", kansas: "Wichita", kentucky: "Louisville", louisiana: "New Orleans", maine: "Portland", maryland: "Baltimore", massachusetts: "Boston", michigan: "Detroit", minnesota: "Minneapolis", mississippi: "Jackson", missouri: "Kansas City", montana: "Billings", nebraska: "Omaha", nevada: "Las Vegas", "new hampshire": "Manchester", "new jersey": "Newark", "new mexico": "Albuquerque", "new york": "New York City", "north carolina": "Charlotte", "north dakota": "Fargo", ohio: "Columbus", oklahoma: "Oklahoma City", oregon: "Portland", pennsylvania: "Philadelphia", "rhode island": "Providence", "south carolina": "Charleston", "south dakota": "Sioux Falls", tennessee: "Nashville", texas: "Houston", utah: "Salt Lake City", vermont: "Burlington", virginia: "Virginia Beach", washington: "Seattle", "west virginia": "Charleston", wisconsin: "Milwaukee", wyoming: "Cheyenne" };
+const STATE_CAPITAL: Record<string, string> = { alabama: "Montgomery", alaska: "Juneau", arizona: "Phoenix", arkansas: "Little Rock", california: "Sacramento", colorado: "Denver", connecticut: "Hartford", delaware: "Dover", florida: "Tallahassee", georgia: "Atlanta", hawaii: "Honolulu", idaho: "Boise", illinois: "Springfield", indiana: "Indianapolis", iowa: "Des Moines", kansas: "Topeka", kentucky: "Frankfort", louisiana: "Baton Rouge", maine: "Augusta", maryland: "Annapolis", massachusetts: "Boston", michigan: "Lansing", minnesota: "Saint Paul", mississippi: "Jackson", missouri: "Jefferson City", montana: "Helena", nebraska: "Lincoln", nevada: "Carson City", "new hampshire": "Concord", "new jersey": "Trenton", "new mexico": "Santa Fe", "new york": "Albany", "north carolina": "Raleigh", "north dakota": "Bismarck", ohio: "Columbus", oklahoma: "Oklahoma City", oregon: "Salem", pennsylvania: "Harrisburg", "rhode island": "Providence", "south carolina": "Columbia", "south dakota": "Pierre", tennessee: "Nashville", texas: "Austin", utah: "Salt Lake City", vermont: "Montpelier", virginia: "Richmond", washington: "Olympia", "west virginia": "Charleston", wisconsin: "Madison", wyoming: "Cheyenne" };
+const STATE_RX = "alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|georgia|hawaii|idaho|illinois|indiana|iowa|kansas|kentucky|louisiana|maine|maryland|massachusetts|michigan|minnesota|mississippi|missouri|montana|nebraska|nevada|new\\s+hampshire|new\\s+jersey|new\\s+mexico|new\\s+york|north\\s+carolina|north\\s+dakota|ohio|oklahoma|oregon|pennsylvania|rhode\\s+island|south\\s+carolina|south\\s+dakota|tennessee|texas|utah|vermont|virginia|washington|west\\s+virginia|wisconsin|wyoming";
+// FREEZE10 (Jeff 12-07): "the third / fourth / 5th largest city in a state" is resolved by population rank in the place index (city agencies only), like "second largest".
+const ORDINALS: Record<string, number> = { third: 3, fourth: 4, fifth: 5, sixth: 6, seventh: 7, eighth: 8, ninth: 9, tenth: 10 };
+let CITY_RANKS: Map<string, string[]> | undefined;
+function cityRanks(): Map<string, string[]> {
+  if (CITY_RANKS) return CITY_RANKS;
+  CITY_RANKS = new Map();
+  try {
+    const rows = (JSON.parse(fs.readFileSync(path.join(process.cwd(), "scripts/fixtures/nibrs-shadow/agencies.json"), "utf8")).agencies ?? []) as { kind: string; name: string; state: string; population: number }[];
+    const by = new Map<string, { name: string; population: number }[]>();
+    for (const a of rows) if (a.kind === "city" && (a.name ?? "").trim() !== "") (by.get(a.state) ?? by.set(a.state, []).get(a.state)!).push(a);
+    for (const [st, xs] of by) CITY_RANKS.set(st, [...new Map(xs.sort((x, y) => y.population - x.population).map((x) => [x.name.toLowerCase(), x.name] as const)).values()]);
+  } catch { /* no index: the phrase stays and is declined as before */ }
+  return CITY_RANKS;
+}
+/** The state's Nth largest city by population, or null when it can't be told. */
+function nthLargestCity(stateName: string, n: number): string | null {
+  const code = Object.entries(STATE_NAME_BY_CODE).find(([, nm]) => nm.toLowerCase() === stateName.toLowerCase().replace(/\s+/g, " "))?.[0];
+  const ranks = code ? cityRanks().get(code) : undefined;
+  if (!ranks) return null;
+  const nm = ranks[n - 1];
+  return nm ?? null;
+}
+function ordinalValue(w: string): number | null { const l = w.toLowerCase(); return ORDINALS[l] ?? (/^\d{1,2}(?:st|nd|rd|th)$/.test(l) ? parseInt(l, 10) : null); }
+/** FREEZE7 C3: a state's largest city or capital is one named city ("Columbus, Ohio"). */
+function stateCityRewrite(text: string): string {
+  const nice = (s: string) => s.replace(/\s+/g, " ").replace(/\b[a-z]/g, (c) => c.toUpperCase());
+  const key = (s: string) => s.toLowerCase().replace(/\s+/g, " ");
+  const named = (map: Record<string, string>) => (_m: string, st: string) => `${map[key(st)]}, ${nice(st)}`;
+  const SECOND: Record<string, string> = { florida: "Miami", ohio: "Cleveland", tennessee: "Memphis", michigan: "Grand Rapids", pennsylvania: "Pittsburgh", louisiana: "Baton Rouge", colorado: "Colorado Springs", arizona: "Tucson", washington: "Spokane", texas: "San Antonio", oregon: "Eugene", nebraska: "Lincoln", kansas: "Kansas City" };
+  // FREEZE8 F8: "the most populous / most populated city" is the largest city, one named city like "the largest city".
+  text = text.replace(/\bmost\s+(?:populous|populated|heavily\s+populated)\s+(city|town)\b/gi, "largest $1");
+  text = text
+    .replace(new RegExp(`\\b(?:the\\s+)?(${STATE_RX})(?:'s|’s|s')\\s+second\\s+(?:biggest|largest)\\s+(?:city|town)\\b`, "gi"), (m: string, st: string) => SECOND[key(st)] ? `${SECOND[key(st)]}, ${nice(st)}` : m)
+    .replace(new RegExp(`\\b(?:the\\s+)?second\\s+(?:biggest|largest)\\s+(?:city|town)\\s+(?:in|of)\\s+(?:the\\s+state\\s+of\\s+)?(${STATE_RX})\\b`, "gi"), (m: string, st: string) => SECOND[key(st)] ? `${SECOND[key(st)]}, ${nice(st)}` : m);
+  const ORD_RX = "third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|\\d{1,2}(?:st|nd|rd|th)";
+  const nth = (m: string, ord: string, st: string) => { const n = ordinalValue(ord); const c = n && n >= 3 ? nthLargestCity(st.replace(/\s+/g, " "), n) : null; return c ? `${c}, ${nice(st)}` : m; };
+  text = text
+    .replace(new RegExp(`\\b(?:the\\s+)?(${STATE_RX})(?:'s|’s|s')\\s+(${ORD_RX})\\s+(?:biggest|largest)\\s+(?:city|town)\\b`, "gi"), (m: string, st: string, ord: string) => nth(m, ord, st))
+    .replace(new RegExp(`\\b(?:the\\s+)?(${ORD_RX})\\s+(?:biggest|largest)\\s+(?:city|town)\\s+(?:in|of)\\s+(?:the\\s+state\\s+of\\s+)?(${STATE_RX})\\b`, "gi"), (m: string, ord: string, st: string) => nth(m, ord, st));
+  // FREEZE7 B2-n: "which states close the most homicide cases" is the highest clearance rate; "clearance in X" is the clearance rate in X.
+  text = text
+    .replace(/\b(?:which|what)\s+(state|city|cities|states)\s+(?:close|closes|clear|clears|solve|solves)\s+the\s+most\s+([a-z]+)\s+cases\b/gi, (_m: string, e: string, c: string) => `which ${/^c/i.test(e) ? "city" : "state"} has the highest ${c} clearance rate`)
+    .replace(/\b(clearance)\s+(?=(?:in|for|of)\s)(?![^?]*\b(?:share|percent|proportion|prosecution|exception|exceptional|declined|breakdown)\b)/gi, (_m: string, w: string) => `${w.toLowerCase()} rate `);
+  return text
+    .replace(new RegExp(`\\b(?:the\\s+)?(${STATE_RX})(?:'s|’s|s')\\s+(?:(?:biggest|largest)\\s+(?:city|town)|capital(?:\\s+city)?)\\b`, "gi"), (m: string, st: string) => `${/capital/i.test(m) ? STATE_CAPITAL[key(st)] : STATE_BIGGEST[key(st)]}, ${nice(st)}`)
+    .replace(new RegExp(`\\b(?:the\\s+)?(?:biggest|largest)\\s+(?:city|town)\\s+(?:in|of)\\s+(?:the\\s+state\\s+of\\s+)?(${STATE_RX})\\b`, "gi"), named(STATE_BIGGEST))
+    .replace(new RegExp(`\\b(?:the\\s+)?capital(?:\\s+city)?\\s+(?:in|of)\\s+(?:the\\s+state\\s+of\\s+)?(${STATE_RX})\\b`, "gi"), named(STATE_CAPITAL));
+}
 const PHRASES: [RegExp, string][] = [
   // G1: "a time line of robberies in Denver" is the robberies by year; the opener adds nothing.
   [/\b(?:an?\s+)?time\s*line\s+of\s+/gi, ""],
@@ -170,6 +226,12 @@ const PHRASES: [RegExp, string][] = [
   // "since 1935 until 2025", "2000 till 2025": a span of years.
   [/\bsince\s+((?:19|20)\d{2})\s+(?:until|till|til)\s+((?:19|20)\d{2})\b/gi, "from $1 to $2"],
   [/\b((?:19|20)\d{2})\s+(?:until|till|til)\s+((?:19|20)\d{2})\b/gi, "$1 to $2"],
+  // Coordinator 2026-12-05: "thru", "through", "until", "till", "up to" between two dates (a year or a month and year) is the range form
+  // "from A to B": "from January 2025 thru August 2026", "2025 through August 2026", "January 2025 up to August 2026". A bare
+  // end-only "through August 2026" is not rewritten here (it needs its own wording, Jeff's call).
+  // A year first and a month and year last ("2025 through August 2026"): the year starts in January.
+  [new RegExp(String.raw`(?:\b(?:from|since|between)\s+)?(?<!(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?,?\s+)\b((?:19|20)\d{2})\s+(?:thru|through|until|till|til|up\s+to)\s+((?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?,?\s+(?!\1\b)(?:19|20)\d{2})\b`, "gi"), "from January $1 to $2"],
+  [new RegExp(String.raw`(?:\b(?:from|since|between)\s+)?\b((?:(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?,?\s+)?(?:19|20)\d{2})\s+(?:thru|through|until|till|til|up\s+to)\s+((?:(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?,?\s+)?(?:19|20)\d{2})\b`, "gi"), "from $1 to $2"],
   // Comparison and change wording (Jeff 2026-11-11: "a lot of the issues seem to be a lack of understanding of the word
   // 'how'"). "How has X changed / trended / fared ..." is X by year over the period asked; "how does X compare to Y" is
   // X and Y side by side; "Y statewide" is the state; "the national rate" is the United States.
@@ -236,6 +298,20 @@ const PHRASES: [RegExp, string][] = [
   // "aggrevated" only: "aggrevates" is the verb, misspelled (Codex spelling review 04).
   [/\baggrevated\b/gi, (m: string) => (m[0] === "A" ? "Aggravated" : "aggravated")] as unknown as [RegExp, string],
   [/\bv(?:lolent|ilont|iolant|ilolent)\b/gi, (m: string) => (m[0] === "V" ? "Violent" : "violent")] as unknown as [RegExp, string],
+  // FREEZE6 B2 (Jeff 12-06): "solved" is cleared. "percent of murders solved in X", "murder solve rate in X", "which state solves the most murders" are clearance asks.
+  [/\b(?:what\s+)?(?:percent(?:age)?|share|proportion|fraction)\s+of\s+([a-z]+(?:\s+[a-z]+)?)\s+(?:are\s+|were\s+|is\s+|was\s+|get\s+)?(?:solved|cleared)\s+in\b/gi, "$1 clearance rate in"],
+  [/\b([a-z]+)\s+(?:solve|solved|solution)\s+rates?\b/gi, "$1 clearance rate"],
+  // FREEZE7 B2-n: "solved" and "close cases" in other words are cleared too.
+  [/\bhow\s+(?:often|frequently)\s+(?:are|is|do|does)\s+([a-z]+(?:\s+[a-z]+)?)\s+(?:get\s+|being\s+)?(?:solved|cleared)\b/gi, "$1 clearance rate"],
+  [/\bhow\s+many\s+([a-z]+(?:\s+[a-z]+)?)\s+(?:were|are|get|got|have\s+been|had\s+been)\s+solved\b/gi, "how many $1 were cleared"],
+  [/\b(?:which|what)\s+states?\s+(?:close|closes|clear|clears|solve|solves)\s+the\s+most\s+([a-z]+)\s+cases\b/gi, "which state has the highest $1 clearance rate"],
+  [/\bwhich\s+(state|city)\s+solves\s+the\s+most\s+([a-z]+)\b/gi, "which $1 has the highest $2 clearance rate"],
+  // FREEZE6 B4 (Jeff 12-06): "Georgia's biggest city" is the state's largest city by population (Atlanta, Georgia).
+  [/\b(?:the\s+)?(alabama|alaska|arizona|arkansas|california|colorado|connecticut|delaware|florida|georgia|hawaii|idaho|illinois|indiana|iowa|kansas|kentucky|louisiana|maine|maryland|massachusetts|michigan|minnesota|mississippi|missouri|montana|nebraska|nevada|new\s+hampshire|new\s+jersey|new\s+mexico|new\s+york|north\s+carolina|north\s+dakota|ohio|oklahoma|oregon|pennsylvania|rhode\s+island|south\s+carolina|south\s+dakota|tennessee|texas|utah|vermont|virginia|washington|west\s+virginia|wisconsin|wyoming)(?:'s|s')\s+(?:biggest|largest)\s+(?:city|town)\b/gi, (_m: string, st: string) => {
+    const BIG: Record<string, string> = { alabama: "Huntsville", alaska: "Anchorage", arizona: "Phoenix", arkansas: "Little Rock", california: "Los Angeles", colorado: "Denver", connecticut: "Bridgeport", delaware: "Wilmington", florida: "Jacksonville", georgia: "Atlanta", hawaii: "Honolulu", idaho: "Boise", illinois: "Chicago", indiana: "Indianapolis", iowa: "Des Moines", kansas: "Wichita", kentucky: "Louisville", louisiana: "New Orleans", maine: "Portland", maryland: "Baltimore", massachusetts: "Boston", michigan: "Detroit", minnesota: "Minneapolis", mississippi: "Jackson", missouri: "Kansas City", montana: "Billings", nebraska: "Omaha", nevada: "Las Vegas", "new hampshire": "Manchester", "new jersey": "Newark", "new mexico": "Albuquerque", "new york": "New York City", "north carolina": "Charlotte", "north dakota": "Fargo", ohio: "Columbus", oklahoma: "Oklahoma City", oregon: "Portland", pennsylvania: "Philadelphia", "rhode island": "Providence", "south carolina": "Charleston", "south dakota": "Sioux Falls", tennessee: "Nashville", texas: "Houston", utah: "Salt Lake City", vermont: "Burlington", virginia: "Virginia Beach", washington: "Seattle", "west virginia": "Charleston", wisconsin: "Milwaukee", wyoming: "Cheyenne" };
+    const k = st.toLowerCase().replace(/\s+/g, " ");
+    return `${BIG[k]}, ${st.replace(/\s+/g, " ").replace(/\b[a-z]/g, (c) => c.toUpperCase())}`;
+  }] as unknown as [RegExp, string],
   [/\bckearance\b/gi, (m: string) => (m[0] === "C" ? "Clearance" : "clearance")] as unknown as [RegExp, string],
   [/\bmoter(\s+vehicle)/gi, (m: string, v: string) => `${m[0] === "M" ? "Motor" : "motor"}${v}`] as unknown as [RegExp, string],
   // Reader class (census 2026-11-21, real asks): small words and slips the log shows. "how many murders occurred in Colorado" (spelled
@@ -248,6 +324,8 @@ const PHRASES: [RegExp, string][] = [
   [/\bmassachuss?ett?s\b|\bmassachusetes\b|\bmassachussetts\b|\bmasachusetts\b/gi, "Massachusetts"],
   [/\bretail\s+thefts?\b/gi, "shoplifting"],
   [/\blarcen(?:y|ies)\s+(?:from|of)\s+(?:an?\s+)?(?:auto|autos|motor\s+vehicles?|vehicles?|cars?)\b/gi, "theft from motor vehicle"],
+  // Jeff via Coordinator 2026-12-05: "violence" alone is violent crime, for every place ("how has youth violence changed in Seattle"). A named kind of violence stays itself.
+  [/(?<!\b(?:domestic|gun|sexual|family|dating|intimate\s+partner|partner|police|campus|workplace|school|community|gang|street|physical|mob)\s)\bviolence\b(?!\s+(?:against|restraining))/gi, "violent crime"],
   [/\b(violent\s+crimes?)(\s*(?:,|and|&)\s*)property(?!\s+(?:crimes?|offenses?|damage|value|thefts?))\b/gi, "$1$2property crime"],
   // P193 (census 2026-11-21, real asks): "by year and clearance type" is the clearance type by year (the shape that is built), with "per" for "by".
   [/\b(?:per|by)\s+(year|month)\s+(?:and|&)\s+(?:by\s+)?clearance\s+type\b/gi, "by type by $1"],
@@ -530,6 +608,9 @@ export function readQuestion(question: string, currentYear: number, lastMonth?: 
   let text = question;
   const cmp = readComparison(text, currentYear, lastMonth);
   if (cmp) { readings.push({ kind: "period", from: cmp.from, to: cmp.text }); text = cmp.text; }
+  // FREEZE7 C3: "Ohio's largest city", "the biggest city in Ohio", "the capital of Texas", "Arizona's capital" name ONE city. Read
+  // before the large-cities rules below, which would otherwise take "largest city" as a set and drop the state's city.
+  text = stateCityRewrite(text);
   // "Memphis vs Nashville": places compared are places side by side, as with "and" (coordinator, 2026-11-01). A period
   // comparison ("2024 vs 2023") was read just above; a "vs" next to a year is left to it.
   text = text.replace(/(?<!\b(?:19|20)\d{2})\s+(?:vs\.?|versus|compared (?:to|with))\s+(?!(?:19|20)\d{2}\b)/gi, " and ");
@@ -628,6 +709,7 @@ export function readQuestion(question: string, currentYear: number, lastMonth?: 
     (m, a?: string, b?: string, c?: string) => {
       region = REGION_CODE[(a ?? b ?? c ?? "").toLowerCase().replace(/[\s-]/g, "")];
       readings.push({ kind: "phrase", from: m.trim(), to: "a Census region" });
+      explainRegion(m.trim(), region as string);
       return " in the United States";
     });
   let last12 = false;
@@ -671,8 +753,8 @@ export function readQuestion(question: string, currentYear: number, lastMonth?: 
   // "antisemitic incidents" / "anti-Asian incidents" are hate crimes (Jeff 2026-11-24, antisemitic incidents in New York since 2015).
   dropWord(/\b(anti[-\s]?[a-z]+|antisemitic)\s+incidents?\b/gi, "$1 hate crimes");
   // Jeff 2026-11-24 (P291): "per day" / "daily" answers by month, with a note that per day is not available.
-  // P293 (Jeff 2026-11-24): a bare "juvenile crime trend" (no place, no victims, offenders or arrests named) is the nation's juvenile arrests by year.
-  dropWord(/\b(juveniles?|minors?)\s+crime\s+(?:trends?|levels?|numbers?|statistics?)(?![^?]*\b(?:in|for|of|at|victims?|offenders?|arrest\w*|by)\b)/gi, "$1 arrests in the United States by year");
+  // P293 retired (Jeff 2026-12-05): "juvenile crime trend(s)" is no longer rewritten to the nation's juvenile arrests; with or without a place it asks
+  // "Victim or offender?" like "juvenile crime" (readPeople, "juvenile words").
   dropWord(/\b(?:per\s+day|each\s+day|by\s+(?:the\s+)?day|day[-\s]by[-\s]day|daily)\b/gi, "by month");
   dropWord(/(?<!\b(?:state|city|county|national|local|agency|federal|neighborhood|district|ward|police)\s)\blevels?\b\s*(?=(?:in|for|since|from|between|by|per|during|over|across)\b|[?.]?\s*$)/gi, "");
   dropWord(/\b(louisville|nashville)\s+metro\b(?!\s+(?:area|region))/gi, "$1");
@@ -778,6 +860,28 @@ export function readQuestion(question: string, currentYear: number, lastMonth?: 
   // "rifle" beside another weapon is the weapon, not Rifle, Colorado ("handgun vs rifle murders in Texas"): the plural reads as the weapon.
   // Not when Colorado follows ("handgun to Rifle Colorado"), which names the city.
   text = text.replace(/\b(handguns?|shotguns?|knives|knife|firearms?)(\s+(?:vs\.?|versus|and|or|to)\s+)rifle\b(?!\s*,|\s+colorado\b)/gi, "$1$2rifles");
+  // "How do clearance rates in Berkeley compare regionally, statewide, and nationally?" (Jeff 2026-12-06): "nationally" is the
+  // nation beside the place; "regionally" and "statewide" are parts the data cannot show (answer.ts says so for a clearance rate).
+  text = text.replace(/\s+compare\s+(?:(?:regionally|statewide|regional)\s*,?\s*(?:and\s+)?)+(?:and\s+)?nationally\b/gi, (m: string) => {
+    readings.push({ kind: "phrase", from: m.trim(), to: "and the United States" });
+    return " and the United States";
+  });
+  // Jeff 2026-12-06 (via Coordinator, round NN): "..., how does it compare to national rate" (after a comma, or as a second sentence)
+  // is the nation beside the place, the same as "and the national rate".
+  text = text.replace(/\s*[,;.?!]\s*(?:and\s+)?how\s+(?:does|do|is|are)\s+(?:it|that|this|they)\s+compare[d]?\s+(?:to|with|against)\s+(?:the\s+)?(?:national(?:\s+(?:rate|average|total|level|figures?))?|nation(?:\s+as\s+a\s+whole)?|U\.?S\.?(?:\s+(?:rate|average|total))?|nationally)\s*[?.!]?\s*$/i, (m: string) => {
+    readings.push({ kind: "phrase", from: m.replace(/^\s*[,;.?!]\s*/, "").trim(), to: "and the United States" });
+    return " and the United States";
+  });
+  // "... for specific types of crimes ... any trends across crime types?" (Albuquerque, round NN): no crime is named, so the crime is
+  // asked for (the clarify); the "any trends across crime types" sentence is dropped, the by-year table being the figures.
+  text = text.replace(/\s*[?.!]\s*any\s+trends?\s+(?:across|between|among|by)\s+(?:the\s+)?(?:crime|offense)\s+types?\s*(?=[?.!]|\s+and the United States|$)/i, (m: string) => {
+    readings.push({ kind: "phrase", from: m.replace(/^\s*[?.!]\s*/, "").trim(), to: "" });
+    return "";
+  });
+  text = text.replace(/\s+for\s+(?:specific|different|various)\s+(?:types?\s+of\s+)?(?:crimes?|offenses?)\b/i, (m: string) => {
+    readings.push({ kind: "phrase", from: m.trim(), to: "" });
+    return "";
+  });
   // "... and the national rate / average / total": the United States, only where a rate, if asked, is named before it
   // ("the national rate" may be the question's only rate word, and then it is left as written: Codex comparison review
   // 01.1). Applied here, not in PHRASES, whose replacement sees only the matched words.
@@ -936,7 +1040,7 @@ const ATTR = (w: string): PersonAttr => (/^(?:sex|gender)$/i.test(w) ? "sex" : /
 function readPeople(text0: string): { text: string; people: People | null } {
   let text = text0;
   const p: People = { by: null, where: [], ask: null };
-  const cut = (re: RegExp, f: (m: RegExpExecArray) => void) => { const m = re.exec(text); if (!m) return false; f(m); text = text.replace(m[0], " ").replace(/\s+([,?.!])/g, "$1").replace(/\s{2,}/g, " ").trim(); return true; };
+  const cut = (re: RegExp, f: (m: RegExpExecArray) => void) => { const m = re.exec(text); if (!m) return false; f(m); explainTrace("READ_PEOPLE_CUT"); explainCaught(m[0].replace(/^[,\s]+/, "").trim()); text = text.replace(m[0], " ").replace(/\s+([,?.!])/g, "$1").replace(/\s{2,}/g, " ").trim(); return true; };
   cut(/,?\s*\b(?:committed\s+)?by\s+young\s+adults?\b/i, () => { p.ask = "young adults"; });
   if (/\battackers?\b/i.test(text)) p.ask = "attackers";
   cut(/,?\s*\bby\s+the\s+(race|sex|gender|ethnicity|age)\s+of\s+(?:the\s+)?offenders?\s+who\s+(?:killed|murdered|attacked|assaulted|robbed|raped|shot|stabbed|victimized)\s+(?:them|him|her)\b/i,
@@ -1038,6 +1142,20 @@ function readPeople(text0: string): { text: string; people: People | null } {
     const lo = Number(m[1]), hi = Number(m[2]);
     if (lo <= hi) p.where.push({ who: counted, attr: "age", range: [lo, hi], paired: false });
   });
+  // A threshold on the counted person's age ("victims under 25", "over 65", "65 and older"): one filtered count, the whole range at
+  // once (Jeff 2026-12-05). Under 18 keeps its own reading (the "juvenile" filter). A number followed by a count word, a comma
+  // group or a percent is never an age ("over 100,000 people").
+  const NOT_AGE = String.raw`(?!\s*(?:,\d|\d|%|k\b|people|persons|residents|population|agencies|officers|incidents|crimes|victims\b))`;
+  if (counted && !p.where.some((w) => w.attr === "age")) {
+    const done = cut(new RegExp(String.raw`,?\s*\b(?:who\s+(?:were|are)\s+)?(under|younger\s+than|below|over|older\s+than|above)\s+(?:the\s+age\s+of\s+|age\s+)?(?!18\b|1\b|0\b)(\d{1,2})\b${NOT_AGE}(?:\s+years?\s+old)?`, "i"), (m) => {
+      const n = Number(m[2]);
+      p.where.push({ who: counted, attr: "age", range: /^(?:under|younger|below)/i.test(m[1]) ? [1, n - 1] : [Math.min(n + 1, 99), 99], paired: false });
+    });
+    if (!done) cut(new RegExp(String.raw`,?\s*\b(?:who\s+(?:were|are)\s+)?(\d{1,2})\s*(?:\+|(?:years?\s+old\s+)?(?:and|or)\s+(?:older|over|up))\b${NOT_AGE}`, "i"), (m) => {
+      const n = Number(m[1]);
+      if (n >= 1 && n <= 99) p.where.push({ who: counted, attr: "age", range: [n, 99], paired: false });
+    });
+  }
   // Every arrest, with no crime named.
   // A crime the reader finds anywhere is never every arrest ("arrests in Ohio in 2024 for robbery": Codex arrests review).
   const crimeNamed = accountNibrsRequest(text).parts.some((x) => x.concept === "measure" && x.state === "recognized");
@@ -1050,6 +1168,17 @@ function readPeople(text0: string): { text: string; people: People | null } {
     // reader's own measures decide, never a word list (Codex arrests review 01: "Guntersville", "by sex").
     // A place word before "arrests" ("nationwide arrests") is kept (job AR1).
     if (all && !crimeNamed) text = `All crime arrests ${all[1] ? (/^state/i.test(all[1]) ? "statewide " : "nationally ") : ""}${text.slice(all[0].length)}`;
+  }
+  // Jeff via Coordinator 2026-12-05: an age word with no person word ("juvenile crime", "youth violence", "teens", "kids") is read as
+  // under 18 and asked about: offender or victim ("it means offender but safer to ask").
+  const bareAge = /\b(juveniles?|youths?|minors|kids|children|teens?|teenagers?)\b/i.exec(text0);
+  if (bareAge && !p.by && !p.where.length && !p.ask && !p.unsupported
+    && !/\b(?:victims?|offenders?|arrest\w*|perpetrators?|suspects?|attackers?|murder(?:ed|s)?)\b/i.test(text0)) {
+    p.ask = "juvenile words";
+    p.teen = /^teen/i.test(bareAge[1]);
+    p.ageWord = bareAge[1].toLowerCase();
+    // The word is taken out (the question restated by the buttons), so it is not left over as an unread fragment.
+    text = text.replace(new RegExp(String.raw`\b${bareAge[1]}\b\s*`, "i"), "").replace(/\s{2,}/g, " ");
   }
   const any = p.by || p.where.length || p.ask || p.unsupported;
   return { text, people: any ? p : null };

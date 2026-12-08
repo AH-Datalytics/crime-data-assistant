@@ -37,7 +37,7 @@ for (const [reason, f] of Object.entries(REASONS)) assert.deepEqual(jargon(f("so
 // The rewording itself: an unread phrase, a reason, a not-recorded sentence, and an unknown sentence (a plain
 // fallback, recorded so the walk in test-nibrs-shadow.ts fails on it).
 assert.equal(plainReaderText([{ text: "rolling over 12 months" }, { text: "to present", explanation: "I couldn't interpret \"to present\" in this question, so I haven't answered it with a number that ignores it." }]),
-  "I didn't understand \"rolling over 12 months\" or \"to present\". Try asking it another way.");
+  "Try naming a crime, a place and a timeframe.");
 assert.equal(plainReaderText([{ text: "victim", explanation: "I can't apply \"victim\": clearance figures count offense records, not other units. I haven't answered with a number that leaves it out." }]),
   "Clearances are recorded for each offense, not for each person, so they can't be counted by \"victim\".");
 assert.equal(plainReaderText([{ text: "fentanyl", explanation: "NIBRS doesn't record fentanyl as its own drug type (it falls under broader narcotic categories), so I can't apply \"fentanyl\". I haven't answered with a number that leaves it out." }]),

@@ -69,14 +69,15 @@ export function filterLabel(dimValue: string): string {
   const [dim, v] = dimValue.split(":");
   const L: Record<string, Record<string, string>> = {
     sex: { F: "female", M: "male" }, age: { "Under 18": "under 18" }, race: { B: "Black", W: "White", A: "Asian" }, ethnicity: { H: "Hispanic" },
-    weapon: { 12: "handgun", 13: "rifle", 14: "shotgun", 20: "knife", firearm: "firearm" },
+    weapon: { 12: "handgun", 13: "rifle", 14: "shotgun", 20: "knife", firearm: "firearm", armed: "armed (firearm, knife or other weapon)" },
     drug: { E: "marijuana", L: "amphetamines/methamphetamine", A: "crack cocaine", B: "cocaine", D: "heroin" },
+    victims: { multiple: "more than one victim" },
     dv: { intimate_partner: "intimate partner", family: "family" },
     bias: { 21: "anti-Jewish", 12: "anti-Black", 11: "anti-White", 32: "anti-Hispanic", 14: "anti-Asian", 24: "anti-Islamic", 41: "anti-gay", lgbtq: "anti-LGBTQ" },
     loss: { 7: "stolen", 5: "recovered", 4: "damaged", 6: "seized" },
     clearance: { A: "death of offender", B: "prosecution declined", C: "in custody elsewhere", D: "victim refused to cooperate", E: "juvenile, no custody", arrest: "by arrest", exceptional: "by exceptional means" },
     location: { 20: "residence/home", 13: "highway/road/alley/street", 22: "school/college", 18: "parking lot/garage", "07": "convenience store", 14: "hotel/motel", commercial: `commercial location types (${commercialList()})` },
-    relationship: { ST: "stranger" },
+    relationship: { ST: "stranger", known: "someone the victim knew" },
   };
   const DIM: Record<string, string> = { drug: "drug type", dv: "category" };
   return `${DIM[dim] ?? dim}: ${L[dim]?.[v] ?? v}`;
@@ -107,7 +108,7 @@ export type Statistic = "count" | "rate" | "clearance_rate" | "total_value" | "a
 export type SeriesSpec = { type: "series"; measures: string[]; unit: Unit | null; statistic: Statistic; filters: string[]; places: NPlace[]; period: NPeriod; grain: Grain;
   /** A rolling series' window (Jeff 2026-11-05: any length named; an average when asked): months null when none is named. */
   window?: { months: number | null; average: boolean } };
-export type BreakdownSpec = { type: "breakdown"; measure: string; unit: Unit | null; filters: string[]; dim: string; place: NPlace; period: NPeriod; byYear?: true; byMonth?: true;
+export type BreakdownSpec = { type: "breakdown"; measure: string; unit: Unit | null; filters: string[]; dim: string; /** A second person attribute across the first ("by sex and race"). */ dim2?: string; place: NPlace; period: NPeriod; byYear?: true; byMonth?: true;
   /** P194 (Jeff 2026-11-21): clearance by type for several named agencies, one row each, never summed (place is the first of them). */
   places?: NPlace[] };
 export type ShareSpec = { type: "share"; measure: string; unit: Unit | null; population: string[]; subset: string[]; denominator: "units" | "clearances"; place: NPlace; period: NPeriod; byState?: true; rank?: { dir: "top" | "bottom"; n: number | null } };
@@ -203,7 +204,11 @@ export function matchNibrsType(ledger: RequestLedger, opts: MatchOptions = {}): 
     else if (filters.some((f) => f.startsWith("drug:"))) measures = ["drug_possession"];
     else if (filters.some((f) => f.startsWith("bias:"))) measures = ["hate_crime"];
   }
-  const units = take(of("unit")).map((p) => p.value as Unit);
+  // "more than one victim" is the victim count of the incident, a condition: its word "victim" is not a second counting unit.
+  const victimCountSpans = ledger.parts.filter((p) => p.concept === "filter" && p.value === "victims:multiple").map((p) => p.span);
+  const isVictimCountWord = (p: Part) => victimCountSpans.some((s) => p.span[0] >= s[0] && p.span[1] <= s[1]);
+  take(of("unit").filter(isVictimCountWord));
+  const units = take(of("unit").filter((p) => !isVictimCountWord(p))).map((p) => p.value as Unit);
   const unit: Unit | null = units.length ? (units[0] === "arrests" ? "arrests" : units[0]) : null;
   if (new Set(units).size > 1) return declineParts(of("unit"), (p) => cannot(p, "one counting unit per question; ask for victims, offenders, arrests or offenses separately."));
 
@@ -235,7 +240,10 @@ export function matchNibrsType(ledger: RequestLedger, opts: MatchOptions = {}): 
   const entityParts = of("entity");
   const listParts = of("list");
 
-  if (breakdowns.length > 1) return declineParts(breakdowns.slice(1), (p) => cannot(p, "I give one breakdown per answer; ask for one breakdown at a time."));
+  // Victim default (Jeff via Coordinator 12-05): two different person attributes ("by sex and race") are one two-way table.
+  const PERSON_ATTRS = ["sex", "race", "ethnicity", "age"];
+  const twoWay = breakdowns.length === 2 && breakdowns.every((p) => PERSON_ATTRS.includes(p.value ?? "")) && breakdowns[0].value !== breakdowns[1].value;
+  if (breakdowns.length > 1 && !twoWay) return declineParts(breakdowns.slice(1), (p) => cannot(p, "I give one breakdown per answer; ask for one breakdown at a time."));
 
   // ---- statistic ----
   let statistic: Statistic = "count";
@@ -427,6 +435,7 @@ export function matchNibrsType(ledger: RequestLedger, opts: MatchOptions = {}): 
     if (byYear && byMonth) return declineParts(grainParts, (p) => cannot(p, "a breakdown is by year or by month, not both."));
     return finish({ type: "breakdown", measure: measures[0], unit: bUnit, filters, dim, place: places[0]!, period: periods[0] ?? { form: "none" },
       ...(severalAgencies ? { places: places as NPlace[] } : {}),
+      ...(twoWay ? { dim2: breakdowns[1].value! } : {}),
       ...(byYear ? { byYear: true as const } : {}), ...(byMonth ? { byMonth: true as const } : {}) });
   }
 

@@ -83,7 +83,7 @@ export function seriesTitle(period: string, what: string, grouping: string, plac
   else if ((m = /^Rolling (\d+)-Month (.+)$/i.exec(words))) { words = m[2]; rolling = `Rolling Over ${m[1]} Months`; }
   const g = grouping.trim();
   const time = /^(month|year|quarter)$/i.exec(g);
-  const grain = rolling ?? (time ? `Per ${titleCase(time[1])}` : `by ${titleCase(g)}`);
+  const grain = rolling ?? (time ? `Per ${titleCase(time[1])}` : `by ${titleCase(`by ${g}`).slice(3)}`);   // Review 2026-12-06 (W6): "by the victims' race", never "by The Victims' Race"
   const head = [place ? titlePlace(place) : "", titleCase(words)].filter(Boolean).join(" ");
   return `${head} ${grain}, ${titleTimeframe(period)}`;
 }

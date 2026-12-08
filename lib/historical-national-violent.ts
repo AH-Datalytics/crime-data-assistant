@@ -102,7 +102,7 @@ export function buildHistoricalNationalViolentCountPlan(question: string): Histo
     explanation: "U.S. national violent crime by year.",
     columns: ["year", "violent_crime"],
     chartConfig: { type: "line", xAxis: "year", yAxis: ["violent_crime"], title: "U.S. Violent Crime by Year", yAxisLabel: "Violent crimes" },
-    chartMeta: { source: "FBI SRS", agencyCount: 0, population: null },
+    chartMeta: { source: "FBI Historical Library", agencyCount: 0, population: null },
     guardrail: "deterministic-historical-national-violent-count",   // literal: the taxonomy enumerates families by it (= NATIONAL_VIOLENT_COUNT_GUARDRAIL)
   };
 }

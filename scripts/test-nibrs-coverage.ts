@@ -86,12 +86,30 @@ for (const q of ["which states aren't in the data?", "why can't you tell me whic
 
 // Years covered.
 const yrs = ask("what years does NIBRS cover?");
-assert.deepEqual(yrs.delivered.text.slice(0, 3), ["Years Covered by the Data", "NIBRS data runs from January 2017 through September 2026.", "Crime Index counts for a place and year run from 1930 through 2025."]);
+assert.deepEqual(yrs.delivered.text.slice(0, 4), ["Years Covered by the Data", "NIBRS data runs from January 2017 through September 2026. The most recent months may be incomplete.", "2026 data is partial, and availability varies by agency.", "Crime Index counts for a place and year run from 1930 through 2025."]);
 assert.equal(ask("how far back does the data go?").shape, "years");
+// Years named in the explanations follow the release: the latest complete year and the first year of monthly data.
+{
+  const said = (d: ShadowDeps, q: string) => { const o = shadowAnswer(q, d); assert.equal(o.kind, "coverage", q); return (o as Cov).delivered.text.join(" / "); };
+  const PC = "what is the per capita murder rate", MM = "Do you have monthly murder data from 2000 to 2020?";
+  assert.ok(said(deps, PC).includes("The latest complete year is 2025."), said(deps, PC));
+  assert.ok(said(deps, MM).includes("data start in 2017."), said(deps, MM));
+  const dec = { ...deps, release: { ...deps.release, lastMonth: "2026-12" } };
+  assert.ok(said(dec, PC).includes("The latest complete year is 2026."), said(dec, PC));
+  const early = { ...deps, release: { ...deps.release, firstMonth: "2015-01" } };
+  assert.ok(said(early, MM).includes("data start in 2015."), said(early, MM));
+}
 
 // Sources and definitions: a pointer only; nothing is written out.
 const src = ask("Where do these numbers come from?");
-const SENT = "The data comes from the FBI's Uniform Crime Report NIBRS, SHR and SRS programs as well as the Crime Index";
+const SENT = "The data comes from Current Trends and the Historical Library (from the Crime Index, SRS), NIBRS, and SHR.";
+// Jeff 12-06: the accuracy question is declined with exactly one sentence and no alternative.
+{
+  const acc = shadowAnswer("has crime data gotten more accurate over time", deps) as any;
+  assert.equal(acc.kind, "decline");
+  assert.equal(acc.explanation, "The accuracy of crime data can't be measured.");
+  assert.equal(acc.alternative, null);
+}
 assert.deepEqual(src.delivered.text, [SENT]);
 assert.deepEqual(ask("Where does this data come from?  Is this UCR data?").delivered.text, [`Yes. ${SENT}`]);
 for (const q of ["Sources?", "where is this data taken from", "What is the source of this data?"]) { assert.equal(ask(q).shape, "sources", q); assert.deepEqual(ask(q).delivered.text, [SENT], q); }
@@ -105,12 +123,14 @@ assert.match(ask("what is the defanition of simple assault").delivered.text[1], 
 assert.match(ask("What is defined as violent crime").delivered.text[1], /murder and nonnegligent manslaughter, rape, robbery and aggravated assault\.$/);
 {
   const txt = (q: string) => ask(q).delivered.text.join("\n");
-  assert.match(ask("SRS definition please").delivered.text[1], /^SRS is the Summary Reporting System, the FBI's older summary reporting program\. It is a program, not an offense\.$/);
+  // Jeff 12-06 (keeps his 12-01 answer): the SRS definition, word for word, sourced to the Historical Library.
+  for (const q of ["SRS definition please", "SRS definition"])
+    assert.deepEqual(ask(q).delivered.text, ["SRS (Summary Reporting System)", "SRS is the FBI's Summary Reporting System. Agencies sent monthly totals of Part I offenses, plus arrests for Part I and Part II offenses.", "Source: FBI Historical Library."], q);
   for (const q of ["how is domestic violence defined in NIBRS?", "What constitutes domestic violence in nibrs?", "how is domestic violence defined?"])
     assert.match(ask(q).delivered.text[1], /^NIBRS has no domestic violence offense\..*It is not the same as Family Offenses, Nonviolent \(90F\)\.$/, q);
   assert.match(ask('what counts as "personal weapons" in weapon type').delivered.text[1], /weapon code 40: hands, fists, feet and teeth/);
   // Violent crime: no program named gives both, each labeled; SRS or Crime Index gives SRS; NIBRS gives the codes.
-  assert.ok(/SRS/.test(txt("What is defined as violent crime")) && /09A/.test(txt("What is defined as violent crime")));
+  assert.ok(/Historical Library/.test(txt("What is defined as violent crime")) && /09A/.test(txt("What is defined as violent crime")));
   assert.ok(!/09A/.test(txt("how is violent crime defined in SRS?")) && /robbery and aggravated assault/.test(txt("how is violent crime defined in SRS?")));
   assert.ok(/09A.*11A, 11B and 11C.*120.*13A/.test(txt("how is violent crime defined in NIBRS?")) && !/Summary Reporting/.test(txt("how is violent crime defined in NIBRS?")));
 }
@@ -126,7 +146,9 @@ assert.match(pa.delivered.text[1], /^Pennsylvania has [\d,]+ agencies in the FBI
 assert.ok(sqls.some((s) => /\/ci\/agency_crime\.parquet/.test(s) && /state IN \('PA', 'PA'\)/.test(s)), "the Crime Index count is read from the build's agency_crime table, not the fixture");
 
 // A question about how a definition changed is not a plain definition (QL-hist-9745b45647 and QL-hist-924349745b): it keeps its old reading.
-for (const q of ["any legal change of the definition of robbery or clearance rate historically", "has the definition of violent crime changed over time?", "how has rape been defined historically"])
+// QL-hist-9745b45647 (Engine 2.0, 12-04): the robbery and clearance definition-change question is now a fixed explanation (shape "extra"); the others keep their old reading.
+assert.equal(ask("any legal change of the definition of robbery or clearance rate historically").shape, "extra");
+for (const q of ["has the definition of violent crime changed over time?", "how has rape been defined historically"])
   assert.notEqual(shadowAnswer(q, deps).kind, "coverage", q);
 assert.equal(ask("how is robbery defined?").shape, "definitions");
 
@@ -151,5 +173,16 @@ notCoverage("murders in Texas in 2024");
 notCoverage("which states have the most murders in 2024");
 assert.notEqual(shadowAnswer("how many murders in Colorado in 2022", deps).kind, "coverage");
 assert.notEqual(shadowAnswer("how many agencies reported murders in Texas in 2024", deps).kind, "coverage");
+
+// Jeff 2026-12-06 (QL-shr-73d854a567): a time line of a place with no crime named asks which crime, naming the place.
+{
+  const tl: any = shadowAnswer("show me a time line of portland Oregon", deps);
+  assert.equal(tl.kind, "clarify");
+  assert.equal(tl.about, "Which crime should the timeline show for Portland, Oregon?");
+  assert.ok(tl.options.length >= 2);
+  // A crime named is a plain question, not this clarify.
+  const tr: any = shadowAnswer("show me a time line of murders in Portland Oregon", deps);
+  assert.ok(!(tr.kind === "clarify" && /Which crime should the timeline show/.test(tr.about ?? "")), "crime named");
+}
 
 console.log("nibrs coverage: agencies reporting, states with no data, years, sources and definitions come from the release's agency lists or are a plain pointer");

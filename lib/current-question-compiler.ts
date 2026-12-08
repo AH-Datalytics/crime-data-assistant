@@ -434,8 +434,8 @@ export function rollingTitle(
   const samples = spec.places.map((p) => (p.kind === "national" ? "National Sample" : p.kind === "state" ? `${p.name} Sample` : ""));
   return `${words} Rolling Over 12 Months (${samples.join(" and ")}), ${span}`;
 }
-const stateSentence = (p: Extract<CPlace, { kind: "state" }>, n: number) => `These figures represent only the ${fmt(n)} sample agencies in ${p.name} with complete monthly reporting, not the whole state; the Historical tab has FBI figures for the whole state.`;
-const NO_SAMPLE_RATE = "Current Trends uses a sample of agencies, so it has no national or state rate; the Historical tab has FBI rates for the U.S. and every state. I haven't answered with a number that leaves it out.";
+const stateSentence = (p: Extract<CPlace, { kind: "state" }>, n: number) => `These figures represent only the ${fmt(n)} sample agencies in ${p.name} with complete monthly reporting, not the whole state; the Historical Library has FBI figures for the whole state.`;
+const NO_SAMPLE_RATE = "Current Trends uses a sample of agencies, so it has no national or state rate; the Historical Library has FBI rates for the U.S. and every state. I haven't answered with a number that leaves it out.";
 
 type AgencyFetch = { agency: Agency; place: Extract<CPlace, { kind: "agency" }>; cells: AgencyCells; pop: Map<number, number>; valueRec: OperandRecord; popRec: OperandRecord | null };
 function fetchAgency(ctx: CompileContext, ops: OperandRecord[], sqls: string[], place: Extract<CPlace, { kind: "agency" }>, agency: Agency, offenses: string[], months: YM[], role: OperandRole, withPop: boolean): AgencyFetch {
@@ -614,7 +614,7 @@ function compileSeries(spec: SeriesSpec, ctx: CompileContext, b: Bounds): Compil
             placeRows.push({ period: bk.label, place: samplePlaceLabel(place), measure: mid, statistic: "count", value, note: [partialNoteOf(bk), note].filter(Boolean).join("; ") });
           }
         }
-        notesOut.push(place.kind === "state" ? stateSentence(place, size) : `National figures are sums over the sample agencies in the Current Trends national sample (${fmt(size)} agencies) that reported every requested offense that month, and each row says how many of them reported; they are not national estimates.`);
+        notesOut.push(place.kind === "state" ? stateSentence(place, size) : `National figures are sums over the sample agencies in Current Trends (${fmt(size)} agencies) that reported every requested offense that month, and each row says how many of them reported; they are not national estimates.`);
       }
     }
     if (spec.sort) {

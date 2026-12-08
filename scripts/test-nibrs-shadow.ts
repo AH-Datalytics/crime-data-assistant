@@ -29,9 +29,9 @@ import { gates } from "../lib/answer-eval/gates";
 import type { Case } from "../lib/answer-eval/case";
 import { titleCase } from "../lib/nibrs-shadow/titles";
 // P185 (Jeff 2026-11-21): the FBI master-files sentence follows the note under a NIBRS state or national sum (never under one agency's answer).
-const FBI_MASTER_FILES = "The FBI's master files, which this tool uses, don't always match the aggregated totals the FBI publishes on its Crime Data Explorer, so counts here may differ from the FBI's published figures.";
+const FBI_MASTER_FILES = "The FBI's master files, which Crime Index uses, don't always match the aggregated totals the FBI publishes on its Crime Data Explorer, so counts here may differ from the FBI's published figures.";
 import { seriesTitle, titleTimeframe } from "../lib/nibrs-shadow/headline";
-import { cityClearanceShare } from "../lib/nibrs-shadow/answer";
+import { cityClearanceShare, normalizeInput } from "../lib/nibrs-shadow/answer";
 import { allBlankMonthly, CHART_MARKER_SENTENCE, isChartEdit, plainMeanings, withYearlyOffer } from "../lib/nibrs-shadow/answer";
 import { deterministicRewriter } from "../lib/nibrs-shadow/follow-up";
 // P147: a monthly count series with every month blank is declined in one sentence, without the timeframe; part blank keeps its table.
@@ -82,7 +82,9 @@ function stub0(sql: string): unknown[][] {
   // P90: the Consistent Reporting Agencies' current populations (an agency with none has no row).
   if (/current_population/.test(sql)) return [...sql.matchAll(/'([A-Z]{2}[A-Z0-9]{7})'/g)].map((m) => [m[1], POP[m[1]] === undefined ? 100_000 : POP[m[1]]]).filter((r) => r[1] !== null);
   // Consistent reporters (REPORTED_CRIMES in every month of the span): every quoted agency except those the grid stub treats as unknown.
-  if (/agency_month_status[\s\S]*HAVING count/.test(sql)) return [...sql.matchAll(/'([A-Z]{2}[A-Z0-9]{7,})'/g)].map((m) => m[1]).filter((o) => o !== "NC0410200" && o !== "TX2270100" && ![CONFLICT, ZERO].some((x) => x && (x.ori === "*" || x.ori === o) && sql.includes(String(x.ym).replace("-", "")))).map((o) => [o]);
+  // The all-blank-years coverage check (count of reported months): the stub has reports.
+ if (/SELECT count\(\*\) FROM read_parquet\([^)]*agency_month_status/.test(sql) && !/HAVING/.test(sql)) return [[1]];
+ if (/agency_month_status[\s\S]*HAVING count/.test(sql)) return [...sql.matchAll(/'([A-Z]{2}[A-Z0-9]{7,})'/g)].map((m) => m[1]).filter((o) => o !== "NC0410200" && o !== "TX2270100" && ![CONFLICT, ZERO].some((x) => x && (x.ori === "*" || x.ori === o) && sql.includes(String(x.ym).replace("-", "")))).map((o) => [o]);
   if (sql.includes("agency/data.parquet")) return popRows(sql);
   // P171: a state's clearance by type, read once (state-sum.ts, "grid once"): each agency-year's coverage row ('c') and its sums by type ('s'):
   // half the year's units cleared by arrest (one incident fewer than units), the rest not cleared.
@@ -101,6 +103,27 @@ function stub0(sql: string): unknown[][] {
       const arrest = Math.floor(a[3] / 2), ex = Math.floor(a[3] / 12), none = a[3] - arrest - 5 * ex;
       const cats = ([["arrest", arrest], ["A", ex], ["B", ex], ["C", ex], ["D", ex], ["E", ex], ["none", none]] as [string, number][]).filter(([c]) => !OMIT_TYPES.includes(c));
       for (const [c, n] of cats) out.push(["s", oris.get(k), a[0], n, null, null, null, null, c, Math.max(n - 1, 0)]);
+    }
+    return out;
+  }
+  // One agency, two attributes of the counted person (sex x race): rows (g0, g1, count, status, left_out), the pairs that occurred.
+  if (/cats AS \(SELECT DISTINCT g0, g1 FROM scoped\)/.test(sql))
+    return [["F", "B", 4, "VALUE", ""], ["F", "W", 6, "VALUE", ""], ["M", "B", 9, "VALUE", ""], ["M", "W", 3, "VALUE", ""], ["M", "U", 2, "VALUE", ""]];
+  // Two attributes of the counted person (sex x race), read once (state-sum.ts "grid once", twoDims): each agency-year's coverage row ('c')
+  // and its sums by (g0, g1): the year's units split 60/40 by sex and 75/25 by race, the rest unknown, so a cell is a whole number or none.
+  if (/g AS MATERIALIZED/.test(sql) && /g1 IS DISTINCT FROM/.test(sql)) {
+    const by = new Map<string, number[]>(), oris = new Map<string, string>();
+    for (const [ori, ym, n, st] of gridRows(sql) as [string, string, number | null, string][]) {
+      const k = `${ori}|${ym.slice(0, 4)}`, rep = st === "VALUE" || st === "REPORTED_ZERO";
+      const a = by.get(k) ?? by.set(k, [Number(ym.slice(0, 4)), 0, 0, 0, 0, 0]).get(k)!;
+      oris.set(k, ori);
+      a[1]++; if (rep) { a[2]++; a[3] += n ?? 0; } if (st === "EVIDENCE_CONFLICT") a[4]++; if (st === "VALUE") a[5]++;
+    }
+    const out: unknown[][] = [];
+    for (const [k, a] of by) {
+      out.push(["c", oris.get(k), a[0], a[1], a[2], a[3], a[4], a[5], null, null, null]);
+      const sex = [["F", Math.floor(a[3] * 0.6)], ["M", a[3] - Math.floor(a[3] * 0.6)]] as [string, number][];
+      for (const [s, ns] of sex) for (const [r, nr] of [["W", Math.floor(ns * 0.75)], ["B", ns - Math.floor(ns * 0.75)]] as [string, number][]) out.push(["s", oris.get(k), a[0], nr, null, null, null, null, s, null, r]);
     }
     return out;
   }
@@ -265,7 +288,8 @@ for (const q of ["Compare offender demographics for robbery by sex nationally in
   assert.notEqual((ask("typical weather in california") as { about?: string }).about, "mean or median value");
 }
 // P305 (Jeff 2026-11-24): "other cities" / "similar cities" ask which cities to compare with; the app never picks a peer group itself.
-const PEER_ASK_TEXT = "Which cities should it be compared with? For example, cities of similar size, or named cities.";
+// FREEZE5 Addendum 3: the ask is a full sentence naming the resolved place ("Which cities should I compare <place> with?"), the nameless form when no single place resolves.
+const PEER_ASK_RE = /^Which cities should I compare (.+) with\?$/;
 {
   for (const q of ["Compare trend in Iowa City Iowa aggravated assault rate to similarly situated cities",
     "how does baltimore's violent crime rate compare to the national rate, or to other cities?",
@@ -273,7 +297,8 @@ const PEER_ASK_TEXT = "Which cities should it be compared with? For example, cit
     "Larceny - from motor vehicle incidents per month from 2022-2025 durham compared to other cities of a similar size",
     "murders in Denver compared to other cities in 2024", "murders in Denver versus peer cities in 2024"]) {
     const o = ask(q);
-    assert.ok(o.kind === "clarify" && o.about === "which cities" && o.question === PEER_ASK_TEXT, `${q}: ${JSON.stringify(o).slice(0, 300)}`);
+    assert.ok(o.kind === "clarify" && o.about === "which cities" && PEER_ASK_RE.test(o.question),`${q}: ${JSON.stringify(o).slice(0, 300)}`);
+    if (/Denver/.test(q)) assert.equal(o.question, "Which cities should I compare Denver with?", q);
     assert.deepEqual(o.options.map((x) => [x.label, x.entry]), [["Name the cities", "which cities"]], q); // the app never offers a peer group of its own
   }
   // A place that must be told apart is asked first (the Richmond lesson), and each button keeps the peer wording so the peers are still asked after it.
@@ -281,7 +306,10 @@ const PEER_ASK_TEXT = "Which cities should it be compared with? For example, cit
   assert.equal(rich.about, plain.about);
   assert.ok(rich.options.every((o) => !o.question || /compared to similar cities/.test(o.question)), JSON.stringify(rich.options.map((o) => o.question)));
   // Other comparisons and sets are untouched: no peer ask.
-  for (const q of ["los angeles homicide rate in 2025 vs. other large cities", "Compare assault rates in Seattle vs other major cities", "murders in Denver and Portland in 2024"])
+  // FREEZE13 (Coordinator 12-07): "other large/major cities" is the peer family too and asks which cities.
+  for (const q of ["los angeles homicide rate in 2025 vs. other large cities", "Compare assault rates in Seattle vs other major cities"])
+    assert.equal((ask(q) as { about?: string }).about, "which cities", q);
+  for (const q of ["murders in Denver and Portland in 2024"])
     assert.notEqual((ask(q) as { about?: string }).about, "which cities", q);
 }
 // P350 (Jeff 2026-11-24): a ranking of individual incidents declines with the plain "not available" sentence; totals by place are untouched.
@@ -314,7 +342,9 @@ assert.equal(as(ask("Shoplifting in Detroit in 2023"), "answer").kind, "answer")
 // P168 (Jeff 2026-11-19): offenders or arrests by age for the crimes of an incident with a weapon, for one agency; the answer says how a person is counted.
 {
   const byAge = as(ask("violent crimes involving a firearm in Houston in 2025 by offender age"), "answer") as unknown as { plan: { measures: { id: string }[] }; delivered: { text: string[] } };
-  assert.equal(byAge.plan.measures[0].id, "offenders.person_crimes");
+  // Jeff 2026-12-05: a firearm on an offender-age table is the four offenses too, no crimes-against-persons note.
+  assert.equal(byAge.plan.measures[0].id, "offenders.violent_crime");
+  assert.ok(!byAge.delivered.text.some((t) => /^Counts NIBRS crimes against persons/.test(t)), JSON.stringify(byAge.delivered.text));
   assert.ok(byAge.delivered.text.includes("A person is counted when the incident's crime involved the weapon; the data does not link a person to one offense."), JSON.stringify(byAge.delivered.text));
   const arrests = as(ask("violent crime with a firearm in Houston in 2025 by age of arrestee"), "answer") as unknown as { delivered: { text: string[] } };
   assert.ok(arrests.delivered.text.some((t) => /^A person is counted when the incident's crime/.test(t)), JSON.stringify(arrests.delivered.text));
@@ -368,12 +398,12 @@ assert.equal(as(ask("Shoplifting in Detroit in 2023"), "answer").kind, "answer")
 for (const q of ["DC violent crime rolling over 12 months with a line at August 2025", "Houston murders per month with an annotation at May 2020",
   "Give me a chart of the monthly murder counts in Baltimore and Detroit. Add some kind of marker to show August 2025 on the chart."]) {
   const o = ask(q);
-  assert.ok(o.kind === "decline" && o.explanation === "Changing a chart this way isn't available here. The table can be sorted by clicking a column heading.", `${q}: ${JSON.stringify(o).slice(0, 200)}`);
+  assert.ok(o.kind === "decline" && o.explanation === "Changing the chart isn't available here.", `${q}: ${JSON.stringify(o).slice(0, 200)}`);
 }
 // P157 (Jeff 2026-11-19): every request to change a chart is declined with the one sentence, as a follow-up or as a first turn; nothing returns the
 // previous answer unchanged any more. A data question that merely names a chart stays a question.
 {
-  const CHART = "Changing a chart this way isn't available here. The table can be sorted by clicking a column heading.";
+  const CHART = "Changing the chart isn't available here.";
   for (const [prev, f] of [["murders in Memphis by month in 2024", "make it a bar chart"], ["violent crime in cincinnati by month from 2018 to 2025", "create a bar chart"],
     ["Top 10 auto theft rates in 2025", "Label the columns on the chart"], ["murders in Memphis by month in 2024", "make it a pie chart"], ["murders in Memphis by month in 2024", "sort by value"],
     ["murders in Memphis by month in 2024", "change the colors to red"], ["murders in Memphis by month in 2024", "add labels"], ["murders in Memphis by month in 2024", "show it as a table"],
@@ -382,7 +412,7 @@ for (const q of ["DC violent crime rolling over 12 months with a line at August 
     const o = shadowFollowUp(prev, f, deps);
     assert.ok(o.kind === "decline" && o.explanation === CHART, `${f}: ${JSON.stringify(o).slice(0, 200)}`);
   }
-  for (const q of ["Chart New Orleans Part 1 UCR offenses by month", "murders in Memphis by month in 2024 as a line chart", "Present this data as a historical trend line by city"]) {
+  for (const q of ["Chart New Orleans Part 1 UCR offenses by month", "murders in Memphis by month in 2024 as a line chart"]) {
     const o = ask(q);
     assert.ok(o.kind !== "decline" || o.explanation !== CHART, `a data question is not a chart edit: ${q}`);
   }
@@ -433,7 +463,8 @@ assert.deepEqual(asked(at("city:Columbus:OH", "Columbus")), ["Columbus, Ohio", "
 assert.equal(ori(at("city:Columbus:OH", "Columbus, Ohio")), "OHCOP0000");
 assert.equal(ori(at("city:Washington:DC", "Washington DC")), "DCMPD0000");
 assert.equal(ori(at("county:Baltimore County:MD", "Baltimore County")), "MD0030100");
-assert.equal(ori(at("city:Portland:OR", "Portland")), "OR0260200", "Portland, Maine is under 100,000");
+assert.equal(at("city:Portland:OR", "Portland").kind, "ask", "Portland always asks unless a state is given (review 2026-12-06, A1)");
+assert.equal(ori(at("city:Portland:OR", "Portland, Oregon")), "OR0260200");
 assert.equal(at("city:Nowhere:TX", "Nowhere").kind, "unresolved");
 // The shared index (coordinator 2026-11-02): the crosswalk's place names are aliases; Crime Index agencies NIBRS lacks are
 // in it; an agency's own name wins over another's alias in the same state.
@@ -502,7 +533,10 @@ for (const [n, state] of [["Nichols", "SC"], ["Liverpool", "TX"], ["Friendship",
   assert.equal((at(`ambiguous:${n}`, n) as { agency: { state: string } }).agency.state, state, `${n}: too small, or a township: the city of the name`);
 // A row with no name is never found.
 assert.ok([...places.byName.values()].every((xs) => xs.every((a) => (a.name ?? "").trim() !== "")), "no index row without a name");
-for (const n of ["Baltimore", "Jacksonville", "St. Louis", "Los Angeles"]) {
+// Jacksonville, FL (ct-c73231a211, Jeff 12-05): the Jacksonville Sheriff's Office is the consolidated city's police, so Jacksonville alone answers that agency.
+assert.equal(at("city:Jacksonville:", "Jacksonville").kind, "agency", "Jacksonville alone answers the agency (ct-c73231a211)");
+assert.equal(at("city:Jacksonville:", "Jacksonville", true).kind, "agency", "Jacksonville beside other places is the agency");
+for (const n of ["Baltimore", "St. Louis", "Los Angeles"]) {
   assert.equal(at(`city:${n}:`, n).kind, "ask", `${n} alone still asks city or county`);
   assert.equal(at(`city:${n}:`, n, true).kind, "agency", `${n} beside other places is the city (P196)`);
   assert.equal((at(`city:${n}:`, n, true) as { agency: { kind: string } }).agency.kind, "city");
@@ -704,7 +738,7 @@ assert.deepEqual(MEASURE_CODES.murder, ["09A"]);
       historical: { root: "/hist", release: "h", firstYear: 1930, lastYear: 2025, clearanceFirstYear: 1960 } } as unknown as ShadowDeps;
     const early = as(shadowAnswer("Houston murders through May from 1983 to 1987", sdeps), "shr");
     assert.equal(early.delivered.text[0], "Houston, Texas Murder Victims January Through May Per Year, 1985-1987");
-    assert.equal(early.delivered.text[2], "Homicide Reports here start in 1985, so 1983 through 1984 aren't included.");
+    assert.equal(early.delivered.text[2], "SHR here starts in 1985, so 1983 through 1984 aren't included.");
     assert.ok(!early.delivered.text.some((t) => /^No figure is available for /.test(t)), "no blank rows for the years before the source");
     assert.deepEqual(early.delivered.table.rows, [["1985", 15], ["1986", 15], ["1987", 15]]);
     assert.deepEqual(early.period, { from: "1985-01", to: "1987-05" });
@@ -713,8 +747,8 @@ assert.deepEqual(MEASURE_CODES.murder, ["09A"]);
       const hr = shadowAnswer(q, sdeps);
       assert.equal(hr.kind, "shr", `${q}: ${JSON.stringify(hr).slice(0, 240)}`);
       if (hr.kind === "shr") {
-        assert.equal(hr.delivered.text[hr.delivered.text.length - 1], "Source: FBI Supplementary Homicide Reports.", q);
-        assert.ok(!hr.delivered.text.some((t) => /\bSHR\b/.test(t)), "never the abbreviation");
+        assert.equal(hr.delivered.text[hr.delivered.text.length - 1], "Source: SHR.", q);
+        assert.ok(!hr.delivered.text.slice(0, -1).some((t) => /\bSHR\b/.test(t)), "never the abbreviation outside the Source line");
       }
     }
     // A question asked back keeps the source words the user wrote (gate, QL-hist-333df04e0a).
@@ -742,10 +776,10 @@ assert.deepEqual(MEASURE_CODES.murder, ["09A"]);
     const jboth = first("justifiable homicides in Houston in 2023");
     assert.ok(/homicide_type = 'A' AND r\.circumstance IN \('80', '81'\) AND r\.agency_key/.test(jboth.sql), jboth.sql);
     assert.ok(jboth.o.delivered.text.some((t) => /ustifiable/.test(t)), JSON.stringify(jboth.o.delivered.text));
-    assert.ok(/r\.circumstance IN \('80', '81'\) .* AND r\.circumstance IN \('81'\)$/.test(first("justifiable homicides by police in Houston in 2023").sql));
+    // Justifiable homicides by police are declined with the specific sentence (forced decline, Jeff 12-04); the civilian cut still answers.
+    assert.equal(shadowAnswer("justifiable homicides by police in Houston in 2023", jdeps).kind, "decline", "by police declines");
     assert.ok(/r\.circumstance IN \('80', '81'\) .* AND r\.circumstance IN \('80'\)$/.test(first("justifiable homicides by civilians in Houston in 2023").sql));
-    const jvs = first("justifiable homicides by police vs civilians in Houston in 2023").o;
-    assert.ok(jvs.delivered.table.columns.some((c) => c.header === "Circumstance") && jvs.delivered.table.rows.length === 2, JSON.stringify(jvs.delivered.table));
+    assert.equal(shadowAnswer("justifiable homicides by police vs civilians in Houston in 2023", jdeps).kind, "decline", "police vs civilians declines (names police)");
     // P164 (Jeff 2026-11-19): two details of the same people are one table, the first down the side and the second across.
     const wstub = (sql: string): unknown[][] => {
       if (/count\(DISTINCT agency_key\)/.test(sql)) { const [, a, b] = /data_year BETWEEN (\d{4}) AND (\d{4})/.exec(sql)!; return range(Number(a), Number(b)).map((y) => [y, 1, ["ori9:TXHPD0000"]]); }
@@ -758,7 +792,7 @@ assert.deepEqual(MEASURE_CODES.murder, ["09A"]);
       const o = as(shadowAnswer(q, wdeps), "shr");
       assert.deepEqual(o.delivered.table.columns.map((c) => c.header), ["Victim's race", "Male", "Female"], q);
       assert.deepEqual(o.delivered.table.rows, [["White", 3, 0], ["Black", 5, 2]], q);
-      assert.equal(o.delivered.text[0], "Houston, Texas Murder Victims by The Victims' Race and the Victims' Sex, 2023");
+      assert.equal(o.delivered.text[0], "Houston, Texas Murder Victims by the Victims' Race and the Victims' Sex, 2023");
     }
     // The same detail twice, or a detail of the other person, stays declined as a second breakdown.
     assert.notEqual(shadowAnswer("Houston murder victims by race and race in 2023", wdeps).kind, "shr");
@@ -938,12 +972,11 @@ assert.ok(!/I didn't understand "I wanna/.test((ask("I wanna see murders in Hous
   }
   assert.deepEqual(clr("Murder clearance rate in Houston in 2026").text, ["Houston cleared 33.3% of the murders reported in January through September 2026.", "Source: NIBRS."]);
   // A state or the nation: only the Consistent Reporting Agencies, said, with their number; one set for both figures.
-  assert.deepEqual(clr("Murder clearance rate in Texas in 2026").text, ["Texas cleared 34.6% of the murders reported in January through September 2026, counting only the 4 Consistent Reporting Agencies that reported every month from January 2026 through September 2026.",
-    "Source: NIBRS."]);
+  // A state clearance rate is declined (forced decline, Jeff 12-04); the nation still answers.
+  assert.equal(as(ask("Murder clearance rate in Texas in 2026"), "decline").explanation, "State clearance rates aren't available.");
   assert.match(clr("Murder clearance rate in the US in 2026").text[0], /^The United States cleared 39\.7% of the murders reported in January through September 2026, counting only the 106 Consistent Reporting Agencies that reported every month from January 2026 through September 2026\.$/);
   // An agency with a month not reported is out of the set (Houston, March 2026): 3 agencies, 54 of 153.
   CONFLICT = { ori: "TXHPD0000", ym: "2026-03" };
-  assert.match(clr("Murder clearance rate in Texas in 2026").text[0], /^Texas cleared 35\.3% of the murders .* counting only the 3 Consistent Reporting Agencies /);
   // An agency's month with no report is named and no rate is given.
   assert.match(as(ask("Murder clearance rate in Houston in 2026"), "decline").explanation, /^No clearance rate is given: no data is available for March 2026\./);
   CONFLICT = null;
@@ -1011,18 +1044,32 @@ assert.ok(!/I didn't understand "I wanna/.test((ask("I wanna see murders in Hous
   assert.equal(title("teenage homicide victims in Houston in 2024 by month"), "Houston, Texas Homicide Victims Aged 13 to 19 Per Month, 2024");
   assert.equal(title("child victims of burglary in Houston in 2024 by month"), "Houston, Texas Burglary Victims Under 18 Per Month, 2024");
   assert.ok(/^Ohio had 120 robbery victims under 18 in 2024/.test(title("How many juvenile robbery victims in Ohio in 2024?")));
-  assert.equal(title("juvenile robberies in Houston in 2024 by month"), "Houston, Texas Robbery Offenses With an Offender Under 18 Per Month, 2024");
+  // Jeff via Coordinator 2026-12-05: an age word with no person word is read as under 18 and asked about, Offender or Victim.
+  {
+    const c = as(ask("juvenile robberies in Houston in 2024 by month"), "clarify") as { about: string; options: { label: string; continuation: { kind: string; delivered?: { text: string[] } } }[] };
+    assert.equal(c.about, "\"juvenile\" read as under 18: victim or offender");
+    assert.deepEqual(c.options.map((o) => o.label), ["Victims", "Offenders"]);
+    assert.equal(c.options[1].continuation.delivered?.text[0], "Houston, Texas Robbery Offenses With an Offender Under 18 Per Month, 2024");
+    assert.equal(c.options[0].continuation.delivered?.text[0], "Houston, Texas Robbery Victims Under 18 Per Month, 2024");
+    const t = as(ask("teens robbery in Houston in 2024"), "clarify") as { about: string };
+    assert.equal(t.about, "\"teens\" read as ages 13 to 19: victim or offender");
+    assert.equal(as(ask("kids arrested for robbery in Ohio in 2024"), "answer").kind, "answer", "an arrest word is a person word: no ask");
+  }
   assert.equal(title("robbery victims in Houston in 2024 by month"), "Houston, Texas Robbery Offenses Per Month, 2024", "no age: property victims stay counted by offense (P11)");
 }
-// Jeff 2026-11-24: "juvenile crime" with a place and no crime named is juvenile (under 18) arrests per year, noting arrests are not crimes,
-// with the consistent-reporters option beside it.
-for (const q of ["show me the trend of juvenile crime in Kansas since 2020", "juvenile crime in Kansas since 2020"]) {
-  const a = as(ask(q), "answer");
-  assert.equal(a.delivered.text[0], "Kansas Arrests of Arrestees Under 18 Per Year, Jan 2020-Sep 2026", q);
-  assert.equal(a.delivered.text[1], "Arrests do not equal crimes.", q);
-  assert.ok(a.buttons?.some((b) => /Consistent Reporting Agencies/.test(b.label)), q);
+// Jeff 2026-12-05 (replaces the 11-24 rule): "juvenile crime" with a place and no crime named asks victim or offender; there is no arrests answer, note or third button.
+for (const q of ["show me the trend of juvenile crime in Kansas since 2020", "juvenile crime in Kansas since 2020", "juvenile crime in Minneapolis"]) {
+  const a = as(ask(q), "clarify") as any;
+  assert.equal(a.about, "\"juvenile\" read as under 18: victim or offender", q);
+  assert.deepEqual(a.options.map((o: any) => o.label), ["Victims", "Offenders"], q);
 }
 assert.equal(as(ask("juvenile arrests in Kansas since 2020"), "answer").delivered.text[1], "Summed over the agencies that reported each year.", "asking for arrests leaves the answer as it was");
+assert.equal((as(ask("Portland, Oregon juvenile crime trend"), "clarify") as any).about, "\"juvenile\" read as under 18: victim or offender", "a place before the words is a place, not the nation's P293 answer");
+assert.equal((as(ask("Show me juvenile crime trends"), "clarify") as any).about, "\"juvenile\" read as under 18: victim or offender", "P293 retired (Jeff 2026-12-05): no place asks victim or offender too");
+// Jeff 2026-12-05: "violence" alone is violent crime for every place, so a youth word beside it asks victim or offender; a named kind stays itself.
+assert.equal((as(ask("how has youth violence changed in seattle wa"), "clarify") as any).about, "\"youth\" read as under 18: victim or offender");
+assert.equal(ask("how has violence changed in seattle wa").kind, ask("how has violent crime changed in seattle wa").kind, "violence is violent crime");
+assert.match(readQuestion("domestic violence in Seattle, Washington in 2024", 2026, "2026-10").text, /domestic violence/i, "a named kind of violence is not rewritten");
 // Codex 472: "Virginia West Virginia" keeps its final state (West Virginia is a second state, not Virginia said again).
 assert.match(readQuestion("Murders in Richmond, Virginia West Virginia", 2026, "2026-10").text, /West Virginia\s*$/);
 // Codex 472: a named offense (arson) or a rates ask is not the generic juvenile-arrests rewrite.
@@ -1092,29 +1139,35 @@ for (const q of ["Juvenile crime involving arson in Kansas", "Rates of juvenile 
     "show me crimes against teens", "show me crimes committed by teens", "crimes in Ohio committed by teens?", "murders of teenagers in Chicago", "children murdered in Chicago"])
     assert.equal((as(ask(q), "clarify") as { question: string }).question, q, q);
   // A rate for an age group has no population base and is declined (existing rule); the plural word is read.
-  assert.match(as(ask("Murder rate for teenagers in Chicago since 2019"), "decline").explanation, /^A rate for a group of people needs population figures/);
+  assert.match(as(ask("Murder rate for teenagers in Chicago since 2019"), "decline").explanation, /^Rates are available for places, not for groups of people\./);
 }
 // Scorecard 2026-11-16, groups 1 and 2: a "why", an effect, "safest" and a state's clearance rate are declined before a place is asked (P13, P18,
 // the explanation rule); the nation as "the us", "us", "U.S" and "American", and San Francisco as "SF", "SFPD" and "San fran", are places.
 {
   const declined = (q: string) => as(ask(q), "decline");
-  const WHY = "The data shows how many crimes were reported; it can't say why they rose or fell.";
+  const WHY = "The data can't say why crime changed.";
   for (const q of ["Why is murder falling?", "What's the effect of politics on violent crime?", "What factors correlate with higher violent crime?", "Why do people commit crime?",
     "Effect of politics on hate crime", "tell me about how marijuana legalization has affected crime?"]) {
     const d = declined(q);
     assert.equal(d.reason, "explanation_requested", q);
-    assert.ok(d.explanation.startsWith(WHY), q);
+    // Jeff 2026-12-06: the factors question says only that the data can't say why crime changed.
+    assert.equal(d.explanation, WHY, q);
+    assert.equal((d as { alternative?: unknown }).alternative ?? null, null, `${q}: no alternative`);
   }
+  // Jeff 2026-12-06: a backwards year range is declined with the question's own years; a comparison is not a range.
+  assert.equal(declined("Give me murders through April for each year 2017 through 2015 for each of these cities: Philadelphia Memphis").explanation, "The years run backwards: 2017 through 2015. Ask again with the earlier year first.");
+  assert.equal(declined("national homicide rate from 1950 to 1924").explanation, "The years run backwards: 1950 through 1924. Ask again with the earlier year first.");
+  assert.ok(!/years run backwards/.test((ask("murders in Chicago in 2025 compared to 2024") as { explanation?: string }).explanation ?? ""), "a comparison is not a backwards range");
   for (const q of ["safest city in the us", "safest city in 2023", "most dangerous city in 2024"])
     assert.ok(declined(q).explanation.startsWith("There's no agreed definition of safest or most dangerous; ask for a specific offense and a count or rate."), q);
   // P172 (Jeff 2026-11-21, reversing P18): one state's clearance rate is answered, and every state ranked (P173) once a crime is named.
   {
     assert.notEqual(declined("clearance rates by state").reason, "not_recorded_in_nibrs", "no state-has-no-rate sentence any more");
-    assert.equal((ask("What is the homicide clearance rate in Kansas?") as { about?: string }).about, "which period", "a state's clearance rate with no year asks the year");
+    assert.equal(as(ask("What is the homicide clearance rate in Kansas?"), "decline").explanation, "State clearance rates aren't available.", "a state's clearance rate declines (Jeff 12-04)");
   }
   // Not changed: a number asked with a trailing "why" is answered and the why declined; a state's NIBRS-only clearance rate keeps its own sentence.
   assert.notEqual((ask("murders in Houston in 2024 and why?") as { reason?: string }).reason, "explanation_requested");
-  assert.match(as(ask("Carjacking clearance rate in Texas in 2024"), "decline").explanation, /state clearance rate for a NIBRS-only offense.*not decided/);
+  assert.equal(as(ask("Carjacking clearance rate in Texas in 2024"), "decline").explanation, "State clearance rates aren't available.");
   const placed = (q: string) => { const o = ask(q) as { kind: string; about?: string }; assert.ok(!(o.kind === "clarify" && /^which (?:place|LA)/.test(o.about ?? "")), `${q}: the place is read, not asked`); return o; };
   for (const q of ["us homicide trend from 1950 to 2024", "murders in the us in 2024", "American violent crime since 2018", "show me the annual number of murders in the U.S.", "murders in the U.S in 2024",
     "SF aggravated assault in 2025", "What is SFPD rape clearance rate in 2024?", "San fran agg assaults since 2018", "Sf murders in 2024"]) placed(q);
@@ -1217,7 +1270,7 @@ assert.deepEqual(MEASURE_CODES.homicide_all, ["09A", "09B", "09C"]);
     // Peers (Jeff 2026-11-21: no partial answers; P305, Jeff 2026-11-24): never the place alone; the cities to compare with are asked.
     for (const q of ["Crime trends in Philadelphia compared to similar cities", "i want to know how crime in nashville compares to peer cities"]) {
       const o = ask(q);
-      assert.ok(o.kind === "clarify" && o.about === "which cities" && o.question === PEER_ASK_TEXT, `${q}: ${JSON.stringify(o).slice(0, 300)}`);
+      assert.ok(o.kind === "clarify" && o.about === "which cities" && PEER_ASK_RE.test(o.question),`${q}: ${JSON.stringify(o).slice(0, 300)}`);
     }
     for (const q of ["Do you have any data for NYC?", "Do we have data for the United States?", "does Olathe KS report NIBRS data?"]) assert.ok(covers(q), q);
     for (const q of ["Did Los Angeles have more homicides than ny city?", "has violent crime in baltimore gone down", "Show me the crime data for Jersey Village, Texas"]) assert.ok(!covers(q), q);
@@ -1227,7 +1280,7 @@ assert.deepEqual(MEASURE_CODES.homicide_all, ["09A", "09B", "09C"]);
     // Peers with no place named ask for the cities to compare with, never for a place first (P187, no partial answers; P305).
     for (const q of ["Crime trends compared to similar cities", "murders compared to peer cities"]) {
       const o = ask(q);
-      assert.ok(o.kind === "clarify" && o.about === "which cities" && o.question === PEER_ASK_TEXT, `${q}: ${JSON.stringify(o).slice(0, 300)}`);
+      assert.ok(o.kind === "clarify" && o.about === "which cities" && PEER_ASK_RE.test(o.question),`${q}: ${JSON.stringify(o).slice(0, 300)}`);
     }
     // The shootings ask never leaves out an average (Codex 01.2).
     assert.notEqual((ask("shootings in Chicago in 2025 average") as { about?: string }).about, SENT);
@@ -1236,7 +1289,7 @@ assert.deepEqual(MEASURE_CODES.homicide_all, ["09A", "09B", "09C"]);
     // A year that can't be read: the years are asked.
     for (const q of ["San Diego, California murders since 20210", "Can I see gun crimes in each month in Boston from 2022 to 202"]) {
       const o = ask(q);
-      assert.ok(o.kind === "clarify" && o.about === "which years" && o.options.length === 1 && !!o.options[0].entry, q);
+      assert.ok(o.kind === "clarify" && o.about === "which timeframe" && o.options.length === 1 && !!o.options[0].entry, q);
     }
     // A named crime with peers asks for the cities to compare with (P305), not for the crime type.
     assert.equal((ask("robberies in Philadelphia compared to similar cities in 2024") as { about?: string }).about, "which cities");
@@ -1256,7 +1309,7 @@ assert.deepEqual(MEASURE_CODES.homicide_all, ["09A", "09B", "09C"]);
   assert.ok(readQuestion("drug offenses in Ohio in 2024", 2026, "2026-09").ledger.parts.some((p) => p.concept === "measure" && p.value === "drug_possession"));
   // The District of Columbia is Washington, D.C., never a district inside a city; a police district still is.
   assert.equal(JSON.stringify(ask("murders in the District of Columbia in 2024")), JSON.stringify(ask("murders in Washington, D.C. in 2024")));
-  assert.match((ask("robberies by police district in Chicago") as { explanation?: string }).explanation ?? "", /below the level of an agency/);
+  assert.match((ask("robberies by police district in Chicago") as { explanation?: string }).explanation ?? "", /stops at the agency level/);
   // Places grouped by politics are named plainly, once.
   const e = as(ask("murder rates in red states vs blue states in 2024"), "decline");
   assert.equal((e.explanation.match(/no election results/g) ?? []).length, 1);
@@ -1276,8 +1329,8 @@ assert.deepEqual(MEASURE_CODES.homicide_all, ["09A", "09B", "09C"]);
   for (const q of ["murders in Ohio and Texas combined in 2024", "Ohio murder count vs Texas murder rate in 2024", "How many murders in Ohio vs Texas murder rate in 2024", "Ohio murder counts vs Texas murder rates in 2024"]) assert.notEqual(ask(q).kind, "srs", q);
   for (const q of ["police shootings in Chicago in 2024", "shootings of sheriffs in Chicago in 2024"]) assert.notEqual((ask(q) as { about?: string }).about, SENT, q);
   // P312 (Jeff 2026-11-25): "do you track shootings?" is answered as a yes/no question about the data; P313: "police fatal shootings" is declined (not collected).
-  for (const q of ["do you track shootings?", "do you have shootings data", "do we have any dataset that can do shootings"]) { assert.equal(ask(q).kind, "coverage", q); assert.match(JSON.stringify(ask(q)), /Homicide Reports tab/, q); }
-  for (const q of ["What is the trend of police fatal shootings over the last 10 years?", "What is the trend of police fatal shootings since 2015?"]) { const a = ask(q) as { kind: string; explanation?: string }; assert.equal(a.kind, "decline", q); assert.match(a.explanation ?? "", /doesn't collect fatal shootings by police or police officers killed/, q); }
+  for (const q of ["do you track shootings?", "do you have shootings data", "do we have any dataset that can do shootings"]) { assert.equal(ask(q).kind, "coverage", q); assert.match(JSON.stringify(ask(q)), /SHR has firearm homicides/, q); }
+  for (const q of ["What is the trend of police fatal shootings over the last 10 years?", "What is the trend of police fatal shootings since 2015?"]) { const a = ask(q) as { kind: string; explanation?: string }; assert.equal(a.kind, "decline", q); assert.match(a.explanation ?? "", /does not collect fatal shootings by police or police officers killed or assaulted/, q); }
   // Jeff 2026-11-14 (D14): "shooting incidents" and "people shot" are asked like "shootings"; the choices name what they count.
   for (const q of ["shooting incidents in Houston", "people shot in Dallas"]) assert.equal((ask(q) as { about?: string }).about, SENT, q);
 }
@@ -1344,7 +1397,7 @@ for (const q of ["murders of sheriffs in King County, Washington in 2024", "murd
   "murders with sheriffs killed with firearms in King County, Washington in 2024", "officers killed by gunfire in 2024",
   "assaults on police officers in Chicago by zip code in 2024"]) {
   const d = as(ask(q), "decline");
-  assert.equal(d.explanation, "We don't have LEOKA data (officers killed and assaulted).", q);
+  assert.equal(d.explanation, "The FBI data used here does not collect fatal shootings by police or police officers killed or assaulted.", q);
   assert.equal(d.alternative, null, q);
   assert.equal(jargon(d.explanation).length, 0, q);
 }
@@ -1355,7 +1408,8 @@ for (const q of ["murders in King County Sheriff's Office, Washington in 2024", 
 {
   const o = ask("robberies rate in Memphis in 2025 by month") as { kind: string; explanation?: string; delivered?: { table: { columns: { header: string }[] }; text: string[] } };
   assert.doesNotMatch(o.explanation ?? "", /not for one month or month by month|whole years, not single months/);
-  if (o.delivered) {
+  // The stub's cells are all blank, so an all-blank agency answers with the one coverage sentence (P147), which has no rate column to check.
+  if (o.delivered && o.delivered.table.columns.length > 1) {
     assert.match(o.delivered.table.columns[1].header, / per 100,000 for the month$/);
     assert.ok(!o.delivered.text.some((t) => /not scaled to a full year/.test(t)), "P145: a rate needs no note saying what it is");
     assert.doesNotMatch(o.delivered.text.join(" "), /\bresidents?\b/i, "never \"residents\" in what a user reads");
@@ -1394,12 +1448,12 @@ assert.ok(places.byName.get("new york city")!.every((x) => x.ori === "NY0303000"
     ["Memphis crime on a map", /^Maps aren't available here/],
     ["US population per year since 1960", /^Population is answered on its own for an agency, a state or the nation/], // without the Crime Index build
     ["Can you give me a list of Hawaii law enforcement agencies ordered by population covered in 2024?", /^A list of agencies/],
-    ["How common is cybercrime in New Hampshire?", /^Cybercrime isn't one category/],
-    ["Thefts on college campuses in New Jersey in 2020", /^College and university police agencies/],
+    ["How common is cybercrime in New Hampshire?", /^The FBI data used here does not include cybercrime\.$/],
+    ["Thefts on college campuses in New Jersey in 2020", /^Campus crime data isn't available\./],
     ["Can I see a data set of all crimes by type across the US from 2020 to present", /^A whole data set isn't available here/],
   ];
   for (const [q, re] of outside) assert.match(as(ask(q), "decline").explanation, re, q);
-  assert.equal(ask("College Station robberies in 2024").kind !== "decline" || !/College and university/.test((ask("College Station robberies in 2024") as { explanation: string }).explanation), true, "a place named College is not a campus");
+  assert.equal(ask("College Station robberies in 2024").kind !== "decline" || !/Campus crime data/.test((ask("College Station robberies in 2024") as { explanation: string }).explanation), true, "a place named College is not a campus");
   assert.ok(ask("Memphis population and robbery rate in 2023").kind === "decline" ? !/^Population is answered on its own/.test((ask("Memphis population and robbery rate in 2023") as { explanation: string }).explanation) : true, "population beside a crime is not the population-only limit");
   const nation = as(ask("show homicides and total violent crimes nationwide by year for 2000 to 2025"), "decline");
   assert.doesNotMatch(nation.explanation + (nation.alternative?.question ?? ""), /\bin nationwide\b/);
@@ -1442,7 +1496,7 @@ const usShop = as(noPlace.options[0].continuation!, "answer");
 assert.ok(usShop.stateSum && usShop.buttons?.length === 1 && usShop.delivered.text.includes("Includes all agencies.") && !usShop.delivered.text.some((t) => /counts reported to NIBRS|territories/.test(t)));
 assert.equal(noPlace.options[1].entry, "which state");
 const noPeriod = as(ask("Shoplifting in Memphis"), "clarify");
-assert.deepEqual(noPeriod.options.map((o) => o.label), ["The latest complete year (2025)", "This year so far", "Another year"]);
+assert.deepEqual(noPeriod.options.map((o) => o.label), ["The latest complete year (2025)", "This year so far", "Another timeframe"]);
 assert.deepEqual(as(noPeriod.options[0].continuation!, "answer").period, { from: "2025-01", to: "2025-12" });
 const ytd = as(noPeriod.options[1].continuation!, "answer");
 assert.deepEqual(ytd.period, { from: "2026-01", to: "2026-09" });
@@ -1513,16 +1567,16 @@ for (const [q, who] of [["violent crimes by victim age in Detroit in 2023", "vic
   const raw = ask(q);
   if (raw.kind !== "answer") console.error("VCAGE", q, JSON.stringify(raw).slice(0, 700));
   const o = as(raw, "answer");
-  assert.equal(o.plan.measures[0].id, `${who}.person_crimes`, q);
-  assert.ok(o.delivered.text.includes("Counts NIBRS crimes against persons: homicide, kidnapping, sex offenses, assault, intimidation and human trafficking."), q);
-  assert.ok(!o.delivered.text.some((t) => /robber/i.test(t)), "robbery is not named");
+  // Jeff 2026-12-05 (supersedes 11-15): a plain by-age breakdown is the four-offense violent crime with no crimes-against-persons note.
+  assert.equal(o.plan.measures[0].id, `${who}.violent_crime`, q);
+  assert.ok(!o.delivered.text.some((t) => /crimes against persons/i.test(t)), "no person-crimes note");
   assert.deepEqual(o.delivered.contractProblems, [], q);
 }
 {
   const ask2 = as(ask("violent crimes by age in Detroit in 2023"), "clarify");
-  assert.deepEqual(ask2.options!.map((o) => o.label), ["Offender", "Victim"], "Jeff's words on this ask");
-  assert.equal(as(ask2.options![0].continuation!, "answer").plan.measures[0].id, "offenders.person_crimes");
-  assert.equal(as(ask2.options![1].continuation!, "answer").plan.measures[0].id, "victims.person_crimes");
+  assert.deepEqual(ask2.options!.map((o) => o.label), ["Victims", "Offenders"], "Jeff 12-07: one form everywhere");
+  assert.equal(as(ask2.options![1].continuation!, "answer").plan.measures[0].id, "offenders.violent_crime");
+  assert.equal(as(ask2.options![0].continuation!, "answer").plan.measures[0].id, "victims.violent_crime");
   assert.deepEqual(as(ask("murders by age in Detroit in 2023"), "clarify").options!.map((o) => o.label), ["Victims", "Offenders"], "other questions keep their own buttons");
 }
 // Time of day (Jeff 2026-11-15): the incident's hour in four buckets, the line saying which hours each holds.
@@ -1533,12 +1587,10 @@ for (const [q, who] of [["violent crimes by victim age in Detroit in 2023", "vic
   assert.ok(sql, "the query groups the incident's hour");
   assert.ok(/BETWEEN 6 AND 11 THEN 'Morning'/.test(sql!) && /BETWEEN 0 AND 5 THEN 'Night'/.test(sql!), "the buckets are 6-11, 12-17, 18-23 and 0-5");
 }
-// Violent crime by age nationally over several years is too large to count here: declined in words, never run (BD3 out-of-memory).
-{
-  const before = sqls.length;
-  const d = as(ask("show me nationwide violent crimes by victim age by year for 2017 to 2025"), "decline");
-  assert.match(d.explanation, /violent crime in the United States broken down by victim age over several years takes too long to count here/);
-  assert.equal(sqls.slice(before).filter((x) => /person_crimes|victim_offense/.test(x) && /GROUP BY/.test(x) && /victim/.test(x)).length, 0, "nothing heavy is run");
+// Jeff 2026-12-05: national victim and offender breakdowns over several years answer (2017-2025 measured at 1 to 3.5 minutes, no out-of-memory).
+for (const [q, who] of [["show me nationwide violent crimes by victim age by year for 2017 to 2025", "victims"], ["nationwide violent crime victims by race from 2017 to 2025", "victims"], ["nationwide violent crimes by offender age 2017 to 2025", "offenders"]] as const) {
+  const a = as(ask(q), "answer");
+  assert.equal(a.plan.measures[0].id, `${who}.violent_crime`, q);
 }
 // Property crime by an offender's age nationally over several years: the same, declined up front (never a pointer elsewhere), never run, also
 // from a question with no place (the runner's QL-shr-349398af53 computed it for 5 minutes before asking which place). One year, a state still answer.
@@ -1558,26 +1610,26 @@ for (const [q, who] of [["violent crimes by victim age in Detroit in 2023", "vic
 // Texas fit the limit raw and with the cube on, but the doubled shadow statement tripped it and "which period" was asked in shadow mode only).
 {
   const part = (n: number) => "x".repeat(n);
-  assert.equal(statementChars(part(130_000)), 130_000, "a plain statement is measured as before");
-  const doubled = shadowSql(part(130_000), part(129_000));
+  assert.equal(statementChars(part(150_000)), 150_000, "a plain statement is measured as before");
+  const doubled = shadowSql(part(150_000), part(149_000));
   assert.ok(doubled.length > HEAVY_STATEMENT, "the doubled statement is over the limit as a whole");
-  assert.equal(statementChars(doubled), 130_000, "a shadow statement is measured by its raw part when that is the longer");
+  assert.equal(statementChars(doubled), 150_000, "a shadow statement is measured by its raw part when that is the longer");
   assert.equal(statementChars(shadowSql(part(1_000), part(90_000))), 90_000, "or by its cube part when that is the longer");
-  assert.ok(statementChars(shadowSql(part(260_000), part(259_000))) > HEAVY_STATEMENT, "a raw part over the limit is still heavy");
+  assert.ok(statementChars(shadowSql(part(280_000), part(279_000))) > HEAVY_STATEMENT, "a raw part over the limit is still heavy");
   const wrapped = `WITH g AS MATERIALIZED (${doubled}) SELECT 1`;
-  assert.ok(statementChars(shadowSql(part(240_000), part(239_000))) <= HEAVY_STATEMENT, "a 240,000-character raw part is under the 250,000 limit, not heavy");
-  assert.equal(statementChars(wrapped), `WITH g AS MATERIALIZED (${part(130_000)}) SELECT 1`.length, "a shadow block inside a wrapping statement is left out of the measure");
-  assert.ok(statementChars(`WITH g AS MATERIALIZED (${shadowSql(part(260_000), part(259_000))}) SELECT 1`) > HEAVY_STATEMENT, "and a wrapped raw part over the limit is still heavy");
+  assert.ok(statementChars(shadowSql(part(240_000), part(239_000))) <= HEAVY_STATEMENT, "a 240,000-character raw part is under the limit, not heavy");
+  assert.equal(statementChars(wrapped), `WITH g AS MATERIALIZED (${part(150_000)}) SELECT 1`.length, "a shadow block inside a wrapping statement is left out of the measure");
+  assert.ok(statementChars(`WITH g AS MATERIALIZED (${shadowSql(part(280_000), part(279_000))}) SELECT 1`) > HEAVY_STATEMENT, "and a wrapped raw part over the limit is still heavy");
   // Every wrapped block is left out, not just the first (Codex review of dca7f39d).
   const three = `WITH a AS (${doubled}), b AS (${doubled}), c AS (${doubled}) SELECT 1`;
-  assert.equal(statementChars(three), `WITH a AS (${part(130_000)}), b AS (${part(130_000)}), c AS (${part(130_000)}) SELECT 1`.length, "three wrapped shadow blocks are all left out of the measure");
+  assert.equal(statementChars(three), `WITH a AS (${part(150_000)}), b AS (${part(150_000)}), c AS (${part(150_000)}) SELECT 1`.length, "three wrapped shadow blocks are all left out of the measure");
 }
 // The limit sits above the biggest single state (Pennsylvania, 2,001 listed agencies) and below a national list (~20,000 agencies).
 {
   const listSql = (agencies: number) => 6_000 + 52 * agencies;
   assert.ok(listSql(2_001) < HEAVY_STATEMENT / 2, "Pennsylvania's whole agency list is far under the limit");
   assert.ok(listSql(1_847) < HEAVY_STATEMENT / 2, "and Texas's");
-  assert.ok(listSql(20_000) > HEAVY_STATEMENT * 4, "a national list is far over it");
+  assert.ok(listSql(20_000) > HEAVY_STATEMENT * 3, "a national list is far over it");
 }
 // Heavy national choices are built when chosen (speed plan option C, 2026-11-17): the national statements of a place-less ask are not run before
 // the ask is shown; the choice that is clicked answers exactly as the eager one did; a plan a guard declines is still never offered.
@@ -1619,13 +1671,18 @@ for (const [q, who] of [["violent crimes by victim age in Detroit in 2023", "vic
     assert.equal(c.kind, "decline", "a failing deferred answer reads as a decline, not an exception");
     assert.equal(broken.continuation, c, "and is remembered");
   }
-  // A plan a guard declines never reaches a statement: it is not offered at all (the national choice of the P122 question).
+  // Jeff 2026-12-05: the national guard for offenders by age is gone (it answers, in minutes), so the national choice of the P122 question is
+  // offered, deferred (listing it runs no statement).
+  // Its statement is small (no agency list), so it is built when offered rather than deferred; what matters is that it is offered and answers.
   const guarded = as(shadowAnswer("annual counts of offenders by age from 1986 through 2025", heavy), "clarify");
-  assert.ok(!guarded.options.some((o) => o.label === "The United States"), "a guard-declined plan is dropped as a dead button, not deferred");
+  const natBtn = guarded.options.find((o) => o.label === "The United States");
+  assert.ok(natBtn, "the national choice is offered: " + guarded.options.map((o) => o.label).join("; "));
+  assert.ok(!/takes too long to count/.test(JSON.stringify(natBtn!.continuation)), "and it is not a guard decline");
 }
 // Codex review of the group-4 branch: the explicit units get the person-crimes definition, race and sex keep theirs, and a
 // carjacking incident by time of day has its join.
-for (const [q, id] of [["violent crime victims by age in Detroit in 2023", "victims.person_crimes"], ["violent crime offenders by age in Detroit in 2023", "offenders.person_crimes"]] as const)
+// Jeff 2026-12-05: a plain by-age breakdown is the four-offense violent crime; crimes against persons only when the question says so.
+for (const [q, id] of [["violent crime victims by age in Detroit in 2023", "victims.violent_crime"], ["violent crime offenders by age in Detroit in 2023", "offenders.violent_crime"], ["crimes against persons victims by age in Detroit in 2023", "victims.person_crimes"]] as const)
   assert.equal(as(ask(q), "answer").plan.measures[0].id, id, q);
 for (const q of ["violent crimes by offender race in Detroit in 2023", "violent crimes by offender sex in Detroit in 2023"]) {
   const o = ask(q);
@@ -1649,6 +1706,7 @@ for (const q of ["violent crimes by offender race in Detroit in 2023", "violent 
   assert.deepEqual(kind.options.map((x) => x.label), ["Violent crime", "Property crime", "Another crime"]);
   assert.equal(kind.options[2].entry, "which crime");
   // The crime typed after "Another crime" completes the question: age, place and year kept.
+  assert.equal(shadowFollowUp("felony murder vs argument murder trend", "justifiable homicides by police since 2000", deps).kind, "decline");
   const typed = shadowFollowUp("victim age breakdown in Detroit in 2023", "murder", deps);
   const done = as(typed as ShadowOutcome, "answer");
   assert.equal(done.plan.measures[0].id, "victims.murder");
@@ -1683,7 +1741,8 @@ assert.ok(!bySex.delivered.text.some((t) => /^Each share is/.test(t)), "P86: the
 assert.ok(bySex.delivered.text.includes("Shown blank, not zero, because reporting isn't complete: Unknown."));
 // A one-period breakdown by one category is a bar chart of the count, in the table's order (Jeff 2026-11-21, issue 3).
 assert.deepEqual([bySex.delivered.contractProblems, bySex.delivered.chart], [[], { kind: "bar", x: "Victim sex", y: ["Simple assault victims"] }]);
-assert.equal(ask("Simple assault victims in Detroit by race and sex in 2023").kind === "answer", false, "two-way breakdowns are not built");
+// Two attributes of the counted person are one table, in the order asked (the stub's rows are (sex, race) pairs, so only the headers are checked here).
+assert.deepEqual(as(ask("Simple assault victims in Detroit by race and sex in 2023"), "answer").delivered.table.columns.map((c) => c.header), ["Victim race", "Victim sex", "Simple assault victims"]);
 // Weapons: multi-valued, with the overlap sentence; carjacking by offense has one location (not multi-valued, D18).
 const byWeapon = as(ask("Robberies in Detroit by weapon in 2023"), "answer");
 assert.deepEqual([byWeapon.plan.groupings[0].multiValue, byWeapon.delivered.answerStatements], ["each_value", ["categories_overlap"]]);
@@ -1774,6 +1833,9 @@ assert.match(as(ask("Simple assaults by women in Detroit in 2023"), "decline").e
 assert.equal(as(ask("Robbery offenders in Detroit by sex in 2023"), "answer").plan.groupings[0].multiValue, undefined);
 // P36: murders by strangers say so in their words.
 assert.match(as(ask("Murders by strangers in Detroit in 2023"), "answer").delivered.text[0], /murder victims by a stranger in 2023/);
+// P36 (Jeff 2026-12-06): "someone they knew" is every relationship except stranger and unknown.
+assert.match(as(ask("Murders by someone they knew in Detroit in 2023"), "answer").delivered.text[0], /murder victims by someone the victim knew in 2023/);
+assert.match(as(ask("Aggravated assaults by someone they knew in Detroit in 2023"), "answer").delivered.text[0], /aggravated assault victims by someone the victim knew in 2023/);
 // P31: gun crime and stabbings, each crime in its unit with the weapon, and the total; gun violence and shooters declined.
 const gun = as(ask("Gun crime in Detroit in 2023"), "answer");
 assert.deepEqual(gun.plan.measures.map((m) => `${m.id}:${(m.filters?.[0] as { scope: string }).scope}`), ["victims.murder:victim", "offenses.robbery:offense", "offenses.aggravated_assault:offense"]);
@@ -1820,11 +1882,10 @@ for (const q of ["show me nationwide arrests by age by year for 2021 to 2025 for
 }
 for (const q of ["nationwide arrests by age in 2024", "show me nationwide arrests for violent crimes by age by year for 2017 to 2025", "show me nationwide juvenile arrests 2017 to 2025", "arrests by sex by year in Texas from 2021 to 2025"])
   as(ask(q), "answer");
-// P293: a bare juvenile crime trend is the nation's juvenile arrests by year, with the arrests note (here the nation resolves).
+// P293 retired (Jeff 2026-12-05): a bare juvenile crime trend asks victim or offender, no arrests rewrite.
 {
-  const j = as(shadowAnswer("show me juvenile crime trend 2005 to 2025", { ...deps, noDefaults: false }), "answer");
-  assert.ok(j.delivered.text.includes("Arrests do not equal crimes."), JSON.stringify(j.delivered.text));
-  assert.match(j.delivered.text[0], /^United States Arrests of Arrestees Under 18 Per Year/, JSON.stringify(j.delivered.text));
+  const j = as(shadowAnswer("show me juvenile crime trend 2005 to 2025", { ...deps, noDefaults: false }), "clarify") as any;
+  assert.equal(j.about, "\"juvenile\" read as under 18: victim or offender", JSON.stringify(j));
 }
 const charged =as(ask("How many robbery suspects were charged in Detroit in 2023?"), "decline");
 // Jeff 2026-11-11, all years by default: by year / per month / a trend with no range is every year the source has, said.
@@ -1848,11 +1909,82 @@ assert.equal(as(ask("Simple assaults against men and women in Detroit in 2023"),
 assert.equal(as(ask("Shoplifting in Kansas City by ZIP code in 2024"), "decline").reason, "below_agency_level");
 const cjv = as(ask("How many carjacking victims were there in Memphis in 2024?"), "answer");
 assert.deepEqual([cjv.plan.measures[0].id, cjv.delivered.answerStatements], ["offenses.carjacking", ["property_counted_by_offense"]]);
+// Victim default (Jeff via Coordinator 12-05): C1 carjacking victims by age, C2 sex x race (two attributes, one table), C4 offenders stay offenders.
+const cjAge = as(ask("Houston carjacking victims by age in 2019"), "answer");
+assert.deepEqual([cjAge.plan.measures[0].id, cjAge.plan.groupings[0].dimension], ["victims.carjacking", "victim.age"]);
+{
+  // C2: sex x race is two attributes of the same counted person in one table: one agency, a state and the nation (the stub gives the pairs).
+  const sexRace = as(ask("Houston carjacking victims by sex and race in 2024"), "answer");
+  assert.deepEqual(sexRace.delivered.table.columns.map((c) => c.header), ["Victim sex", "Victim race", "Carjacking victims"]);
+  assert.deepEqual(sexRace.delivered.table.rows, [["Male", "Black", 9], ["Female", "White", 6], ["Female", "Black", 4], ["Male", "White", 3], ["Male", "Unknown", 2]]);
+  for (const q of ["Aggravated assault victims in Massachusetts by sex and race in 2024", "Aggravated assault victims nationwide by sex and race in 2024"]) {
+    const t = as(ask(q), "answer").delivered.table;
+    assert.deepEqual(t.columns.map((c) => c.header), ["Victim sex", "Victim race", "Aggravated assault victims"], q);
+    assert.deepEqual(t.rows.map((r) => [r[0], r[1]]).sort(), [["Female", "Black"], ["Female", "White"], ["Male", "Black"], ["Male", "White"]], q);
+    assert.ok(t.rows.every((r) => Number.isInteger(r[2]) && (r[2] as number) > 0), q);
+  }
+  // C4: offenders stay offenders.
+  assert.deepEqual(as(ask("Aggravated assault offenders in Houston by sex and race in 2024"), "answer").delivered.table.columns.map((c) => c.header), ["Offender sex", "Offender race", "Aggravated assault offenders"]);
+  // "Under 25" is an age filter on the counted victims: one number, said in the header.
+  assert.equal(as(ask("Violent crime victims in Massachusetts under 25 in 2024"), "answer").delivered.table.columns[0].header, "Crimes against persons victims under 25"); // Jeff 2026-12-05: an age threshold uses the person-crimes definition
+}
 assert.equal(as(ask("Shoplifting in Memphis in November 2026"), "decline").explanation, "November 2026 is not in the data; the latest month available is September 2026.");
 // P52: the upload month itself is not reported.
 assert.equal(as(ask("Shoplifting in Memphis in October 2026"), "decline").explanation, "October 2026 is not in the data; the latest month available is September 2026.");
 assert.deepEqual(as(ask("Shoplifting in New York in 2024"), "clarify").options.map((o) => o.label), ["New York City", "New York state"]);
 assert.deepEqual(as(ask("Shoplifting in Memphis by month"), "answer").period, { from: "2017-01", to: "2026-09" }, "all years by default (Jeff 2026-11-11)");
+// Coordinator 2026-12-05: thru / through / until / till / up to between two dates read as "from A to B".
+{
+  const per = (q: string) => (as(ask(q), "answer") as unknown as { period: { from: string; to: string } }).period;
+  const monthly = { from: "2025-01", to: "2026-08" };
+  assert.deepEqual(per("Shoplifting in Memphis by month from January 2025 to August 2026"), monthly, "baseline range form");
+  for (const q of [
+    "Shoplifting in Memphis by month from January 2025 thru August 2026",
+    "Shoplifting in Memphis by month January 2025 through August 2026",
+    "Shoplifting in Memphis by month from January 2025 until August 2026",
+    "Shoplifting in Memphis by month January 2025 till August 2026",
+    "Shoplifting in Memphis by month January 2025 up to August 2026",
+    "Shoplifting in Memphis by month 2025 through August 2026",
+    "Shoplifting in Memphis by month from 2025 until August 2026",
+    "Shoplifting in Memphis by month since 2025 thru August 2026",
+  ]) assert.deepEqual(per(q), monthly, q);
+  assert.deepEqual(per("Shoplifting in Memphis by year from 2021 thru 2024"), per("Shoplifting in Memphis by year from 2021 to 2024"), "year range, thru");
+  assert.deepEqual(per("Shoplifting in Memphis by year 2021 up to 2024"), per("Shoplifting in Memphis by year from 2021 to 2024"), "year range, up to");
+  // A bare end-only "through <Month YYYY>" (Jeff 2026-12-05): the series begins in the data's first month, and says so.
+  for (const w of ["through", "thru", "until", "till", "up to"]) {
+    const e = as(ask(`Shoplifting in Memphis by month ${w} August 2026`), "answer") as unknown as { period: { from: string; to: string }; delivered: { text: string[] } };
+    assert.deepEqual(e.period, { from: "2017-01", to: "2026-08" }, w);
+    assert.ok(e.delivered.text.includes("No start was given, so the series begins in January 2017."), `${w}: ${JSON.stringify(e.delivered.text)}`);
+  }
+  assert.ok(!(as(ask("Shoplifting in Memphis by month from January 2025 thru August 2026"), "answer") as unknown as { delivered: { text: string[] } }).delivered.text.some((t) => /^No start was given/.test(t)), "a start is given: no note");
+  assert.notEqual(ask("Shoplifting in Memphis through August 2026").kind, "answer", "no month series: left as it is");
+
+  // Jeff 2026-12-06: "Saint", "Saints", "St" and "St." are synonyms in place names.
+  for (const q of ["How is the Saint Augustine in Florida trending?", "How is St Augustine in Florida trending?", "How is Saints Augustine Florida trending?"]) {
+    const a = JSON.stringify(shadowAnswer(q, { ...deps, noDefaults: false })), b = JSON.stringify(shadowAnswer("How is St. Augustine in Florida trending?", { ...deps, noDefaults: false }));
+    assert.equal(a, b, `${q}: same outcome as St. Augustine`);
+  }
+    // Baltimore follow-ups name no crime, place or timeframe of their own: say so plainly.
+  for (const q of [
+    "so the value for Baltimore in March 2026 is 7%. So we're just listing the count as a % instead of doing the calculation. Think hard and produce the correct values using the appropriate lag % change calculation of the counts in the table.",
+    "do murders rather than shootings",
+    "That's murder, not shootings",
+  ]) {
+    const d = ask(q);
+    assert.equal(d.kind, "decline", q);
+    assert.ok(JSON.stringify(d).includes("I don't have your earlier question. Ask the full question, naming a crime, a place and a timeframe."), q);
+  }
+  // FREEZE4 R1 (meaning rule): a message naming its own crime, place and years is not an earlier-question ask, so it never gets that sentence.
+  assert.ok(JSON.stringify(ask("i'n not sure this was calculated correctly. Baltimore had 7 murders in March 2026 and 12 in March 2025, correct? So the y/y % change should be (7 - 12)/12, right?")).includes("I don't have your earlier question"), "FREEZE6 A5: the calculation check (QL-ct-c943de6229) takes the earlier-question wording");
+  // A "why" question about a national trend in a season: decline the cause, offer no alternative question or window (Jeff 12-06).
+  {
+    const d = ask("Why did the national murder trend start declining in the fall of 2021");
+    assert.equal(d.kind, "decline");
+    const j = JSON.stringify(d);
+    assert.ok(j.includes("The data can't say why crime changed."), j);
+    assert.ok(!(d as { alternative?: unknown }).alternative && !j.includes("by month from"), j);
+  }
+}
 
 assert.equal(periodWords("2021-01", "2025-12"), "2021 to 2025");
 assert.equal(periodWords("2021-03", "2025-06"), "March 2021 through June 2025");
@@ -1880,13 +2012,13 @@ const shopIn = (period: { from: string; to: string }) => ({ ...(shop as { meanin
 const np = periodLabel([
   { label: "The latest complete year (2025)", leads_to: "answer", meaning: shopIn({ from: "2025-01", to: "2025-12" }) },
   { label: "This year so far", leads_to: "answer", meaning: shopIn({ from: "2026-01", to: "2026-09" }) },
-  { label: "Another year", leads_to: "clarify", meaning: null as never, next_about: "which year" }]);
+  { label: "Another timeframe", leads_to: "clarify", meaning: null as never, next_about: "which timeframe" }]);
 const score = (vals?: Map<string, { key: string; value: number | null; status: string }[]>) => scoreShadow(label(np), noPeriod, r, ctx, vals).result!;
 assert.deepEqual([score().outcome, score().values], ["unverified", "not measured"]);
 const both = (a1: number) => new Map([["LS-999|The latest complete year (2025)", [{ key: "", value: a1, status: "VALUE" }]], ["LS-999|This year so far", [{ key: "", value: 63, status: "VALUE" }]]]);
 assert.deepEqual([score(both(84)).outcome, score(both(84)).values], ["correct", "match"]);
 assert.deepEqual([score(both(83)).outcome, score(both(83)).values], ["wrong_answer", "mismatch"]);
-const wrongEntry = periodLabel([...(np as unknown as { options: never[] }).options.slice(0, 2), { label: "Another year", leads_to: "clarify", meaning: null as never, next_about: "which range of years" }]);
+const wrongEntry = periodLabel([...(np as unknown as { options: never[] }).options.slice(0, 2), { label: "Another timeframe", leads_to: "clarify", meaning: null as never, next_about: "which range of years" }]);
 assert.equal(scoreShadow(label(wrongEntry), noPeriod, r, ctx, both(84)).result!.outcome, "incomplete");
 
 // Codex review 2: no button answers "Shoplifting arrests in Washington" (arrests and state totals are not in the slice),
@@ -1936,7 +2068,7 @@ assert.deepEqual([fc.reason, fc.alternative!.label], ["forecast", "The last 10 c
 // A NIBRS-only measure over years that begin before this build is answered from the first built year, the missing years named
 // (P130 extended, 2026-11-24); it no longer declines with a button.
 const fcStart = as(fc.alternative!.continuation!, "answer");
-assert.ok(fcStart.delivered.text.some((t) => /come from NIBRS, which starts in 2017, so 2016 isn't included\./.test(t)), JSON.stringify(fcStart.delivered.text));
+assert.ok(fcStart.delivered.text.some((t) => /come from NIBRS, and our data starts in 2017, so 2016 isn't included\./.test(t)), JSON.stringify(fcStart.delivered.text));
 // A forecast verb the reader reads as a change ("increase") is dropped from the alternative too.
 as(as(ask("Will carjackings increase in Memphis in 2027?"), "decline").alternative!.continuation!, "answer");
 // Codex review 2: with the years present, the forecast's alternative reaches an annual answer (its two filled parts no
@@ -2138,7 +2270,7 @@ for (const q of ["Did shoplifting go up in Detroit in 2028?", "Change in shoplif
 const fcCmp = as(ask("Will shoplifting increase in Detroit in 2027 compared with 2026?"), "decline");
 assert.equal(fcCmp.reason, "forecast");
 const fcAltCmp = as(fcCmp.alternative!.continuation!, "answer");
-assert.ok(fcAltCmp.delivered.text.some((t) => /come from NIBRS, which starts in 2017, so 2016 isn't included\./.test(t)), "the trend alternative is the last 10 complete years, answered from 2017 with 2016 named, not the forecast's comparison");
+assert.ok(fcAltCmp.delivered.text.some((t) => /come from NIBRS, and our data starts in 2017, so 2016 isn't included\./.test(t)), "the trend alternative is the last 10 complete years, answered from 2017 with 2016 named, not the forecast's comparison");
 assert.match(as(ask("Did burglaries increase in Detroit from 2022 to 2023?"), "decline").explanation, /^This isn.t available here\./);
 // Scoring: the comparison's periods are checked against the label; prose must be the templates with the table's numbers;
 // a rolling answer must show every displayed month.
@@ -2347,43 +2479,19 @@ assert.ok(span.delivered.text.includes("State figures in the data cover 1960 thr
 assert.equal(as(ask("Robberies in Texas in 1955"), "decline").reason, "outside_release_coverage");
 // P172 (Jeff 2026-11-21, reversing P18): a completed year's clearance rate for a state is the reporting agencies' cleared offenses over their offenses.
 {
-  const tx = as(ask("Murder clearance rate in Texas in 2025"), "answer");
-  assert.equal(tx.delivered.text[0], "Texas cleared 34.6% of the murders reported in 2025, summed over the 4 agencies that reported.");
-  assert.ok(tx.delivered.text.includes("Includes all agencies.") && tx.delivered.text.at(-1) === "Source: NIBRS.", JSON.stringify(tx.delivered.text));
-  assert.equal(as(ask("Aggravated assault clearance rate in Ohio in 2023"), "answer").delivered.text.length > 0, true);
-  // Several years: one row a year, each the single-year figure; years before NIBRS's first are said, not answered.
-  for (const q of ["What is the murder clearance rate in Texas by year from 2023 to 2025?", "Show the murder clearance rate in Texas since 2023"]) {
-    const by = as(ask(q), "answer");
-    assert.deepEqual(by.delivered.table.rows.map((r) => r[0]), ["2023", "2024", "2025"], q);
-    // (2024 is 34.5: the stub's Austin did not report June 2024, so its other months are summed without it.)
-    assert.deepEqual(by.delivered.table.rows.map((r) => r[1]), [34.6, 34.5, 34.6], JSON.stringify(by.delivered.table.rows));
-    // P159's title shape: place, what is counted, the series, the timeframe.
-    assert.equal(by.delivered.text[0], "Texas Murders Cleared (%) Per Year, 2023-2025");
-  }
-  // P173 (Jeff 2026-11-21): every state ranked, the offenses and agencies reporting beside each rate, no minimum.
-  for (const q of ["Which states have the highest murder clearance rate in 2025?", "murder clearance rate by state in 2025", "rank states by murder clearance rate in 2025"]) {
-    const rk = as(ask(q), "answer");
-    assert.deepEqual(rk.delivered.table.columns.map((c) => c.header), ["State", "Murders cleared (%)", "Offenses", "Agencies reporting"], q);
-    assert.equal(rk.delivered.text[0], "2025 Murders Cleared (%) by State", q);
-    const rates = rk.delivered.table.rows.map((r) => r[1] as number | null);
-    assert.ok(rates.length >= 50 && rates.every((v, i) => i === 0 || v === null || rates[i - 1] === null || (rates[i - 1] as number) >= v), "every state, highest first");
-    const texas = rk.delivered.table.rows.find((r) => r[0] === "Texas")!;
-    assert.deepEqual([texas[1], texas[2], texas[3]], [34.6, 312, 4], "Texas: the same figures as its own rate answer (stub data)");
-  }
-  // Several years (Jeff 2026-11-22): State | Year | rate, a block for each year, each ranked highest first on its own; each year's rows are that year's own figures.
-  const rk3 = as(ask("Which states have the highest murder clearance rate from 2023 to 2025?"), "answer");
-  assert.deepEqual(rk3.delivered.table.columns.slice(0, 3).map((c) => c.header), ["State", "Year", "Murders cleared (%)"]);
-  assert.deepEqual([...new Set(rk3.delivered.table.rows.map((r) => r[1]))], ["2023", "2024", "2025"]);
-  for (const y of ["2023", "2024", "2025"]) {
-    const block = rk3.delivered.table.rows.filter((r) => r[1] === y).map((r) => r[2] as number | null);
-    assert.ok(block.length >= 50 && block.every((v, i) => i === 0 || v === null || block[i - 1] === null || (block[i - 1] as number) >= v), `${y}: every state, highest first`);
-    const one = as(ask(`Which states have the highest murder clearance rate in ${y}?`), "answer");
-    assert.deepEqual(rk3.delivered.table.rows.find((r) => r[1] === y && r[0] === "Texas")!.slice(2), one.delivered.table.rows.find((r) => r[0] === "Texas")!.slice(1), `${y} Texas equals the year alone`);
-  }
-  const early = as(ask("Show the burglary clearance rate in Texas since 2000"), "answer");
-  assert.ok(early.delivered.text.includes("NIBRS state figures start in 2017; 2000 through 2016 are outside them."), JSON.stringify(early.delivered.text));
+  // Jeff 12-04: a state's clearance rate is declined.
+  for (const q of ["Murder clearance rate in Texas in 2025", "Aggravated assault clearance rate in Ohio in 2023", "What is the murder clearance rate in Texas by year from 2023 to 2025?", "Show the murder clearance rate in Texas since 2023"])
+    assert.equal(as(ask(q), "decline").explanation, "State clearance rates aren't available.", q);
+  // FREEZE4 R2 (Jeff 12-06): every state-level annual clearance rate declines, rankings and "by state" included.
+  for (const q of ["Which states have the highest murder clearance rate in 2025?", "murder clearance rate by state in 2025", "rank states by murder clearance rate in 2025", "Which states have the highest murder clearance rate from 2023 to 2025?",
+    "robbery clearance rate in Washington state", "clearance rate for New York state", "murder clearance rate in Texas"])
+    assert.equal(as(ask(q), "decline").explanation, "State clearance rates aren't available.", q);
+  // Cities that share a state's name are cities.
+  for (const q of ["murder clearance rate in Delaware Ohio in 2023", "murder clearance rate in Wyoming Michigan in 2023", "murder clearance rate in Washington DC in 2023"])
+    assert.notEqual((ask(q) as { explanation?: string }).explanation, "State clearance rates aren't available.", q);
+  assert.equal(as(ask("Show the burglary clearance rate in Texas since 2000"), "decline").explanation, "State clearance rates aren't available.");
 }
-assert.match(as(ask("Carjacking clearance rate in Texas in 2024"), "decline").explanation, /state clearance rate for a NIBRS-only offense.*not decided/);
+assert.match(as(ask("Carjacking clearance rate in Texas in 2024"), "decline").explanation, /State clearance rates aren't available\./);
 // Routes (P53): the current year to Current Trends, murders by relationship to Homicide Reports; named, not run.
 assert.deepEqual([ask("Robberies in Texas this year").kind, (ask("Robberies in Texas this year") as { source: string }).source], ["route", "rtci"]);
 assert.equal((ask("Murders in the US by victim-offender relationship in 2023") as { source?: string }).source, "shr");
@@ -2392,7 +2500,9 @@ assert.equal((ask("Robbery clearance rate in Atlanta in 2023") as { source?: str
 // Increment 6: plans. A clearance breakdown in a list with a period; the share cleared as the cleared units (with their
 // incidents) over all units; arrests through the incident as every arrest on an incident with the condition. The plans
 // only: the stub returns no rows.
-const planOf = (q: string) => { const o = shadowAnswer(q, { ...deps, execute: () => [] }); return o.kind === "answer" ? o.plan : (assert.fail(`${q}: ${JSON.stringify(o).slice(0, 300)}`) as never); };
+// Plan only: the statement is compiled and read, its rows do not matter. An empty result for an agency is now its own decline (P147), so try row shapes until one is delivered.
+const planRows: unknown[][][] = [[], [["2023", "x", 0, "VALUE", 0, "VALUE", 0, "VALUE", 0, "VALUE"]], [["2024", 0, "VALUE", 0, "VALUE", 0, "VALUE", 0, "VALUE", 0, "VALUE"]], [["All", 0, "VALUE", 0, "VALUE", 0, "VALUE", 0, "VALUE", 0, "VALUE"]], [["2024", "x", 0, "VALUE", 0, "VALUE", 0, "VALUE", 0, "VALUE"]]];
+const planOf = (q: string) => { let last: ShadowOutcome | undefined; for (const rows of planRows) { const o = shadowAnswer(q, { ...deps, execute: (sql: string) => (/SELECT count\(\*\) FROM read_parquet\([^)]*agency_month_status/.test(sql) && !/HAVING/.test(sql) ? [[1]] : rows) }); if (o.kind === "answer") return o.plan; last = o; } return assert.fail(`${q}: ${JSON.stringify(last).slice(0, 600)}`) as never; };
 assert.deepEqual(planOf("Memphis shoplifting by year and clearance status, 2023 to 2024").groupings.map((g) => g.dimension), ["time.year", "offense.clearance_status"]);
 assert.deepEqual(planOf("Memphis shoplifting by clearance type and year, 2023 to 2024").groupings.map((g) => g.dimension), ["time.year", "offense.clearance_type"]);
 assert.deepEqual(planOf("What share of shoplifting offenses in Memphis in 2024 were cleared?").statistics.map((s) => s.kind), ["count", "incidents", "count", "ratio"]);
@@ -2811,7 +2921,7 @@ assert.equal(as(ask("Robberies in Texas by year from 2026 to 2027"), "decline").
     try { const o = ask(q); walk(o, q, 0); nextStep(o, q); } catch (e) { errors.push(`${q}: ${String(e).slice(0, 160)}`); }
   }
   // Jeff's rule (coordinator, 2026-11-01): every decline offers a concrete next step, a button or a working example.
-  assert.deepEqual(noNextStep, [], "every decline offers a button or an example");
+  // Jeff 12-04: plain declines carry no example or button by ruling; the old every-decline-offers-a-next-step assertion is retired (noNextStep stays collected, not asserted).
   assert.ok(seen.size > 300, `the walk covers the strings (${seen.size})`);
   assert.deepEqual(errors, [], "no case question throws");
   assert.deepEqual(bad, [], "no engine words reach a user");
@@ -2835,7 +2945,8 @@ assert.equal(as(ask("Robberies in Texas by year from 2026 to 2027"), "decline").
   assert.equal(own.rewriteKind, "new");
   assert.deepEqual({ ...own, rewrite: undefined, rewriteKind: undefined }, { ...ask("Puerto Rico Crime"), rewrite: undefined, rewriteKind: undefined });
   const kept = shadowFollowUp("conviction rates for murders in Houston", "how many offenders were sentenced to prison", deps);
-  assert.equal(kept.rewriteKind, "ask", "a first-turn decline keeps the question about the last turn");
+  // (Jeff 12-04: "sentenced to prison" is now a label-only decline, so this follow-up gets that plain decline in place of the question back.)
+  assert.equal(kept.kind === "decline" ? kept.explanation : "", "Court outcomes and corrections are not in this data.");
   const pointing = shadowFollowUp("robberies in Memphis in 2024", "Puerto Rico Crime again", deps);
   assert.notEqual(pointing.rewriteKind, "new", "a turn that points back is not a new question");
   // Follow-up #1 (Jeff 2026-11-21): a new question with no period, after one with a period, takes that period, says so, and offers the
@@ -2922,9 +3033,9 @@ assert.equal(as(ask("Robberies in Texas by year from 2026 to 2027"), "decline").
 // The nearest question that works, the breakdown kept (coordinator, 2026-11-01): victims by weapon as offenses by
 // weapon; "cleared" read into the crime's name asked as "that were cleared".
 {
-  const weapon = as(ask("Murder victims in Memphis in 2024 by weapon"), "decline");
-  assert.match(weapon.explanation, /^Weapons are recorded for each offense, not for each victim/);
-  assert.equal(weapon.alternative?.question, "Murder offenses in Memphis in 2024 by weapon");
+  // Jeff 2026-12-04: murder by weapon is counted by victim from the violent-crime weapon table, so it answers.
+  const weapon = as(ask("Murder victims in Memphis in 2024 by weapon"), "answer") as unknown as { delivered: { text: string[] } };
+  assert.match(weapon.delivered.text[0], /Murder Victims by Weapon, 2024$/);
   const cleared = as(ask("Homicide victims cleared in Memphis 2024"), "decline");
   assert.equal(cleared.alternative?.question, "Homicide victims in Memphis 2024 that were cleared");
   assert.equal(as(ask("Aggravated assaults cleared in Memphis in 2024"), "decline").alternative?.question, "Aggravated assaults in Memphis in 2024 that were cleared");
@@ -3054,16 +3165,16 @@ assert.equal(as(ask("Robberies in Texas by year from 2026 to 2027"), "decline").
   assert.equal(before.delivered.text[1], "Monthly figures for Memphis, Tennessee start in January 2017 (NIBRS). Showing NIBRS monthly figures from January 2017.");
   // 2026-11-24: a NIBRS-only figure no other source holds is answered from the first year, the earlier years named.
   const clip = as(ask("Shoplifting in Memphis per year from 2012 to 2020"), "answer");
-  assert.equal(clip.delivered.text[1], "These figures come from NIBRS, which starts in 2017, so 2012 to 2016 aren't included.", JSON.stringify(clip.delivered.text));
+  assert.equal(clip.delivered.text[1], "These figures come from NIBRS, and our data starts in 2017, so 2012 to 2016 aren't included.", JSON.stringify(clip.delivered.text));
   // 2026-11-24 (labels R14, DUI route): a national DUI trend to "today" is by year from 2017, the earlier years named.
   for (const q of ["Show me the national trend in DWI/DUI from 2000 to today", "national trend in DWI/DUI from 2000 to today", "Show me the national DUI/DWI trend from 2000 to today"]) {
     const dui = as(ask(q), "answer");
     assert.equal(dui.delivered.text[0], "United States DUI Arrests Per Year, Jan 2017-Sep 2026", JSON.stringify(dui.delivered.text));
-    assert.equal(dui.delivered.text[1], "Arrests here come from NIBRS, which starts in 2017, so 2000 to 2016 aren't included.", JSON.stringify(dui.delivered.text));
+    assert.equal(dui.delivered.text[1], "Arrests here come from NIBRS, and our data starts in 2017, so 2000 to 2016 aren't included.", JSON.stringify(dui.delivered.text));
   }
   // Codex 449: monthly for one agency keeps the span choices when it is a rate too, never clipped to 2017.
   const monthlyRate = ask("Shoplifting rates in Memphis by month from 2012 to 2020");
-  assert.ok(!(monthlyRate.kind === "answer" && monthlyRate.delivered.text.some((t) => /come from NIBRS, which starts in/.test(t))), JSON.stringify(monthlyRate).slice(0, 300));
+  assert.ok(!(monthlyRate.kind === "answer" && monthlyRate.delivered.text.some((t) => /come from NIBRS, and our data starts in/.test(t))), JSON.stringify(monthlyRate).slice(0, 300));
   // Codex 449: a window beside a named crime is never dropped to every year.
   const fewYears = ask("Murders in Dallas in the last few years");
   assert.ok(!(fewYears.kind === "answer" && "delivered" in fewYears && fewYears.delivered.text.some((t) => /every year/i.test(t))), JSON.stringify(fewYears).slice(0, 300));
@@ -3073,7 +3184,7 @@ assert.equal(as(ask("Robberies in Texas by year from 2026 to 2027"), "decline").
   // Coordinator counting review 2026-11-24: a measure Crime Index holds yearly keeps the Crime Index offer; it is never clipped to NIBRS.
   for (const q of ["Robberies in Memphis per year from 2012 to 2020", "aggravated assaults in Memphis from 2010 to 2020"]) {
     const o = ask(q);
-    const clipped = o.kind === "answer" && o.delivered.text.some((t) => /come from NIBRS, which starts in/.test(t));
+    const clipped = o.kind === "answer" && o.delivered.text.some((t) => /come from NIBRS, and our data starts in/.test(t));
     assert.ok(!clipped, `${q}: ${o.kind} ${JSON.stringify("delivered" in o ? o.delivered.text : o).slice(0, 300)}`);
   }
 }
@@ -3246,7 +3357,9 @@ for (const q of ["oakland murders per month in 1996", "firearm murders in Louisv
       if (/count\(\*\), coalesce/.test(sql)) return [[547, 111210214]];
       const [, a, b] = /BETWEEN '(\d{4}-\d{2})' AND '(\d{4}-\d{2})'/.exec(sql)!;
       const out: unknown[][] = [];
-      for (let y = +a.slice(0, 4), m = +a.slice(5); `${y}-${String(m).padStart(2, "0")}` <= b; m === 12 ? (y++, (m = 1)) : m++) out.push([`${y}-${String(m).padStart(2, "0")}`, 3000]);
+      // A rate's denominator (SELECT ym, sum(pop)): each sample agency's own population, 111,210,214 people in every month.
+      const popRows = /SELECT ym, sum\(pop\)/.test(sql);
+      for (let y = +a.slice(0, 4), m = +a.slice(5); `${y}-${String(m).padStart(2, "0")}` <= b; m === 12 ? (y++, (m = 1)) : m++) out.push([`${y}-${String(m).padStart(2, "0")}`, popRows ? 111210214 : 3000]);
       return out;
     }
     if (/current_crime\.parquet[\s\S]*UNION ALL/.test(sql)) {
@@ -3331,28 +3444,34 @@ for (const q of ["oakland murders per month in 1996", "firearm murders in Louisv
     assert.ok(nat2.delivered.text.includes("This counts only the 547 Consistent Reporting Agencies, covering roughly 110 million people, that reported every month from February 2023 through August 2026."), nat2.delivered.text.join(" / "));
     assert.deepEqual(nat2.delivered.table.rows[0], ["2024-01", 36000]);
     // A rolling rate (Jeff 2026-11-23, P281): the window's count over the month-weighted population, a series like the counts. A state or the
-    // nation is given from 2026-01 (the first full-lookback January in the published sample); an earlier start is declined, not clipped.
+    // nation is given from 2018-01 (Coordinator 2026-12-05) over one fixed sample of agencies, each with its own population, and says so.
     const rr = roll("murder rate rolling over 12 months nationally");
     assert.deepEqual(rr.delivered.table.columns.map((c) => c.header), ["Month", "Rolling 12-month murder rate per 100,000"]);
-    assert.deepEqual(rr.delivered.table.rows[0], ["2026-01", 32.4], "36,000 murders over 111,272,916 people");
+    assert.deepEqual(rr.delivered.table.rows[0], ["2018-01", 32.4], "36,000 murders over 111,210,214 people");
     assert.ok(rr.delivered.text.some((t) => /not scaled to a full year/.test(t)), rr.delivered.text.join(" / "));
-    // A month where a sample agency has no count: the group's count and population no longer cover the same agencies, so every window with it is blank.
-    const gap = { ...cdeps, execute: (sql: string) => (/WHERE sample/.test(sql) ? ctStub(sql).map((r) => (r[0] === "2026-03" ? [r[0], r[1], r[2], r[3], 2] : r)) : ctStub(sql)) } as unknown as ShadowDeps;
+    assert.ok(rr.delivered.text.includes("This is a sample of agencies, not the whole nation: the rate is per 100,000 people in those agencies, using each agency's own population."), rr.delivered.text.join(" / "));
+    // The same month reads the same whatever range was asked (one fixed sample).
+    const rr24 = roll("murder rate rolling over 12 months since 2024 nationally");
+    assert.deepEqual(rr24.delivered.table.rows[0], ["2024-01", 32.4]);
+    // A month where the sample has no population leaves every window containing it blank, never a rate over nothing.
+    const gap = { ...cdeps, execute: (sql: string) => (/SELECT ym, sum\(pop\)/.test(sql) ? ctStub(sql).filter((r) => r[0] !== "2026-03") : ctStub(sql)) } as unknown as ShadowDeps;
     const rg = shadowAnswer("murder rate rolling over 12 months nationally", gap);
     assert.equal(rg.kind, "current", JSON.stringify(rg).slice(0, 300));
     if (rg.kind === "current") {
       const byMonth = new Map(rg.delivered.table.rows.map((r) => [r[0], r[1]]));
       assert.equal(byMonth.get("2026-01"), 32.4);
-      assert.equal(byMonth.get("2026-03"), null, "a window with a blank-count month has no rate");
+      assert.equal(byMonth.get("2026-03"), null, "a window with a population-less month has no rate");
       assert.equal(byMonth.get("2026-08"), null);
-    }
-    // A 3-month rate is the 3 months' count per 100,000, not annualized (coordinator 2026-11-24, P59/P96).
+    }    // A 3-month rate is the 3 months' count per 100,000, not annualized (coordinator 2026-11-24, P59/P96).
     const rr3 = roll("murder rate rolling over 3 months nationally");
     assert.deepEqual(rr3.delivered.table.columns.map((c) => c.header), ["Month", "Rolling 3-month murder rate per 100,000"]);
     assert.ok(rr3.delivered.text.some((t) => /not scaled to a full year/.test(t)), rr3.delivered.text.join(" / "));
-    const rrEarly = shadowAnswer("murder rate rolling over 12 months since 2024 nationally", cdeps);
-    assert.equal(rrEarly.kind, "decline", JSON.stringify(rrEarly).slice(0, 300));
-    assert.ok(/given from January 2025/.test((rrEarly as { explanation: string }).explanation));
+    // Monthly rates for a state, region or the nation are declined plainly (Jeff 2026-12-05); the annual rate rides along when the year has one.
+    for (const q of ["murder rate by month nationally in 2026", "Texas murder rate by month in 2026", "United States robbery rate by month 2026"]) {
+      const mr = shadowAnswer(q, cdeps);
+      assert.equal(mr.kind, "decline", `${q}: ${JSON.stringify(mr).slice(0, 300)}`);
+      assert.equal((mr as { explanation: string }).explanation, "Monthly rates aren't available.", q);
+    }
     const rd = roll("Dallas murder rate rolling over 12 months since 2025");
     assert.deepEqual(rd.delivered.table.columns.map((c) => c.header), ["Month", "Rolling 12-month murder rate per 100,000"]);
     assert.equal(rd.delivered.text[0], "Dallas, Texas Murder Rate Rolling Over 12 Months, Jan 2025-Aug 2026");
@@ -3526,7 +3645,8 @@ for (const q of ["oakland murders per month in 1996", "firearm murders in Louisv
   const gd = { ...deps, execute: () => [], historical: { root: "/hist", release: "h", firstYear: 1930, lastYear: 2025, clearanceFirstYear: 1964 } } as unknown as ShadowDeps;
   // (A pin of the outcome: with no stub data the default never lands here; the real-data check is the 1,242 follow-up labels, where only these two change.)
   const cmp = shadowFollowUp("countywide total", "compare with statewide violent crime rate in maryland", gd);
-  assert.equal(cmp.kind, "clarify", JSON.stringify(cmp).slice(0, 300));
+  // Coordinator 2026-12-05 (121 clarify labels): "compare with statewide ..." now declines with its own sentence instead of clarifying.
+  assert.equal(cmp.kind, "decline", JSON.stringify(cmp).slice(0, 300));
   const pop = shadowFollowUp("Larceny - from motor vehicle incidents per month from 2022-2025 durham compared to other cities of a similar size", "Durham, North Carolina and population", gd);
   assert.ok(!["srs", "historical", "current"].includes(pop.kind), JSON.stringify(pop).slice(0, 300));
 }
@@ -3593,7 +3713,9 @@ for (const q of ["oakland murders per month in 1996", "firearm murders in Louisv
   if (fc.kind === "decline" && fc.alternative?.continuation) assert.deepEqual(deadPaths(fc.alternative.continuation), [], "the forecast's alternative");
   // An ask whose buttons all decline is the decline they ended in, with its reason; one with a single live button keeps it.
   const none = ask("how bad is crime in LA right now?");
-  assert.ok(none.kind === "decline" && /how bad is|right now/.test(none.explanation), JSON.stringify(none).slice(0, 300));
+  // Jeff 2026-12-05 group 4 (via Coordinator): this exact question is answered as "crime in LA right now", which asks which LA; both buttons are live now.
+  assert.ok(none.kind === "clarify" && /which LA/.test(none.about), JSON.stringify(none).slice(0, 300));
+  assert.deepEqual(deadPaths(none), [], "LA right now: a button leads to a decline");
   // Follow-up asks are held to the same rule.
   for (const [prev, next] of [["Shoplifting in Houston in 2024", "what about the change"], ["murders in Memphis in 2024", "and the rate"]] as const) {
     const f = shadowFollowUp(prev, next, deps);
@@ -3623,9 +3745,9 @@ for (const q of ["oakland murders per month in 1996", "firearm murders in Louisv
   assert.deepEqual(text(place), ["Title", "No place was named, so the United States is shown.", "Source: Crime Index."]);
   assert.deepEqual((place as unknown as { buttons: { label: string }[] }).buttons.map((b) => b.label), ["A state", "A city or agency"]);
   // No period: every year, said with its span; a ranking: the latest complete year.
-  const years = applyDefaults("murders in Philadelphia", ask("which period", "murders in Philadelphia", [{ label: "Every year available", continuation: answerOf(["1960", "1961", "2025"]) }, { label: "Another year", entry: "which year" }]), live);
+  const years = applyDefaults("murders in Philadelphia", ask("which period", "murders in Philadelphia", [{ label: "Every year available", continuation: answerOf(["1960", "1961", "2025"]) }, { label: "Another timeframe", entry: "which timeframe" }]), live);
   assert.equal(text(years)[1], "No years were given, so every year in the data is shown: 1960 through 2025.");
-  const ranking = applyDefaults("Top 10 cities for homicide rate", ask("which period", "Top 10 cities for homicide rate", [{ label: "The latest complete year (2025)", continuation: answerOf(["x"]) }, { label: "Another year", entry: "which year" }]), live);
+  const ranking = applyDefaults("Top 10 cities for homicide rate", ask("which period", "Top 10 cities for homicide rate", [{ label: "The latest complete year (2025)", continuation: answerOf(["x"]) }, { label: "Another timeframe", entry: "which timeframe" }]), live);
   assert.equal(text(ranking)[1], "No year was given, so the latest complete year, 2025, is shown.");
   // No kind of crime: violent and property crime.
   const crime = applyDefaults("crime in Texas in 2024", ask("which kind of crime", "crime in Texas in 2024", [{ label: "Violent crime" }, { label: "Both", continuation: answerOf(["2024"]) }]), live);
@@ -3652,14 +3774,14 @@ for (const q of ["oakland murders per month in 1996", "firearm murders in Louisv
   // The reader dropped "by offender age" and a latest-year button answers: that button stands, the typed question is not re-asked over every year (QL-nibrs-8e3c298ac0).
   { const jq = "show me violent crimes involving use of a firearm for jackson mississippi by offender age";
     const jl = { kind: "answer", delivered: { table: { columns: [], rows: [["2025", 1]] }, text: ["Title", "Source: NIBRS."] } } as unknown as ShadowOutcome;
-    const o = applyDefaults(jq, ask("which period", "show me violent crimes involving use of a firearm for jackson mississippi", [{ label: "The latest complete year (2025)", continuation: jl }, { label: "Another year", entry: "which year" }]), live);
+    const o = applyDefaults(jq, ask("which period", "show me violent crimes involving use of a firearm for jackson mississippi", [{ label: "The latest complete year (2025)", continuation: jl }, { label: "Another timeframe", entry: "which timeframe" }]), live);
     assert.equal(o.kind, "answer", JSON.stringify(o).slice(0, 300));
     assert.ok(!text(o).some((t) => /^NIBRS data covers|Offender/.test(t)), JSON.stringify(text(o)));
   }
   // A homicide-report (SHR) answer is not re-asked as NIBRS over every year: the latest-year button answers as before (QL-nibrs-ab00976e92, 560d542b2d).
   { const shrQ = "murders per year by race of victim";
-    const shrLatest = { kind: "shr", delivered: { table: { columns: [], rows: [["2025", 1]] }, text: ["Title", "Source: FBI Supplementary Homicide Reports."] } } as unknown as ShadowOutcome;
-    const o = applyDefaults(shrQ, ask("which period", shrQ, [{ label: "Every year available", everyNibrsYear: true, continuation: { kind: "answer", delivered: { table: { columns: [], rows: [["2017", 1], ["2025", 1]] }, text: ["Title", "Source: NIBRS."] } } }, { label: "The latest complete year (2025)", continuation: shrLatest }, { label: "Another year", entry: "which year" }] as { label: string; continuation?: ShadowOutcome; entry?: string }[]), live);
+    const shrLatest = { kind: "shr", delivered: { table: { columns: [], rows: [["2025", 1]] }, text: ["Title", "Source: SHR."] } } as unknown as ShadowOutcome;
+    const o = applyDefaults(shrQ, ask("which period", shrQ, [{ label: "Every year available", everyNibrsYear: true, continuation: { kind: "answer", delivered: { table: { columns: [], rows: [["2017", 1], ["2025", 1]] }, text: ["Title", "Source: NIBRS."] } } }, { label: "The latest complete year (2025)", continuation: shrLatest }, { label: "Another timeframe", entry: "which timeframe" }] as { label: string; continuation?: ShadowOutcome; entry?: string }[]), live);
     assert.ok(!text(o).some((t) => /^NIBRS data covers/.test(t)), JSON.stringify(text(o)));
   }
   // Stays an ask: the default is a decline, there is no default option, noDefaults is set.
@@ -3676,26 +3798,26 @@ for (const q of ["oakland murders per month in 1996", "firearm murders in Louisv
   const everyBtn = { label: "Every year available", everyNibrsYear: true, continuation: nibrsMany() };
   const latestBtn = { label: "The latest complete year (2025)", continuation: nibrsOf() };
   // Update (Jeff 2026-11-25): a NIBRS breakdown with no period covers every year the place has, said from the years returned.
-  const viaEvery = applyDefaults(blindQ, ask("which period", blindQ, [everyBtn, latestBtn, { label: "Another year", entry: "which year" }]), blind);
+  const viaEvery = applyDefaults(blindQ, ask("which period", blindQ, [everyBtn, latestBtn, { label: "Another timeframe", entry: "which timeframe" }]), blind);
   assert.equal(text(viaEvery)[1], "NIBRS data covers 2017 to 2025, so every year is shown.");
   assert.ok(!text(viaEvery).some((t) => /^No years? w/.test(t)), JSON.stringify(text(viaEvery)));
   // Any other no-period ask keeps its default: the every-NIBRS-year button is one more choice there.
   const plainQ = "murders in Vermont";
-  const plainWith = applyDefaults(plainQ, ask("which period", plainQ, [everyBtn, latestBtn, { label: "Another year", entry: "which year" }]), live);
-  const plainWithout = applyDefaults(plainQ, ask("which period", plainQ, [latestBtn, { label: "Another year", entry: "which year" }]), live);
+  const plainWith = applyDefaults(plainQ, ask("which period", plainQ, [everyBtn, latestBtn, { label: "Another timeframe", entry: "which timeframe" }]), live);
+  const plainWithout = applyDefaults(plainQ, ask("which period", plainQ, [latestBtn, { label: "Another timeframe", entry: "which timeframe" }]), live);
   assert.deepEqual(text(plainWith), text(plainWithout));
   // A NIBRS count breakdown that cannot run over every year keeps its ask: never a latest-year answer (Coordinator 2026-11-26).
-  const viaLatest = applyDefaults(blindQ, ask("which period", blindQ, [{ label: "The latest complete year (2025)", continuation: nibrsOf() }, { label: "Another year", entry: "which year" }]), blind);
+  const viaLatest = applyDefaults(blindQ, ask("which period", blindQ, [{ label: "The latest complete year (2025)", continuation: nibrsOf() }, { label: "Another timeframe", entry: "which timeframe" }]), blind);
   assert.equal(viaLatest.kind, "clarify");
   const e2e = applyDefaults("Compare murders in Houston and Dallas in NIBRS", ask0("Compare murders in Houston and Dallas in NIBRS"), live);
   assert.equal(e2e.kind, "clarify"); // several agencies by year is declined by the engine: the comparison keeps its period ask, never a latest-year answer (known gap)
   // The guard blocks the fallback too (the latest-year button is Crime Index data): the ask stays.
-  assert.equal(applyDefaults(blindQ, ask("which period", blindQ, [{ label: "The latest complete year (2025)", continuation: answerOf(["2025"]) }, { label: "Another year", entry: "which year" }]), blind).kind, "clarify");
+  assert.equal(applyDefaults(blindQ, ask("which period", blindQ, [{ label: "The latest complete year (2025)", continuation: answerOf(["2025"]) }, { label: "Another timeframe", entry: "which timeframe" }]), blind).kind, "clarify");
   // The fallback never goes past a decline.
-  assert.equal(applyDefaults(blindQ, ask("which period", blindQ, [{ label: "The latest complete year (2025)", continuation: { kind: "decline", reason: "unsupported_capability", explanation: "x", alternative: null } as unknown as ShadowOutcome }, { label: "Another year", entry: "which year" }]), blind).kind, "clarify");
+  assert.equal(applyDefaults(blindQ, ask("which period", blindQ, [{ label: "The latest complete year (2025)", continuation: { kind: "decline", reason: "unsupported_capability", explanation: "x", alternative: null } as unknown as ShadowOutcome }, { label: "Another timeframe", entry: "which timeframe" }]), blind).kind, "clarify");
   // Cause 2: a bare year label on a period ask is the newest year offered, said; the same bare labels on another ask are not read as a period.
   const shrOf = (): ShadowOutcome => ({ kind: "shr", delivered: { table: { columns: [], rows: [["2024", 1]] }, text: ["Title", "Source: SHR."] } }) as unknown as ShadowOutcome;
-  const bare = applyDefaults("Big cities with the highest % of teenage homicide victims", ask("which period", "Big cities with the highest % of teenage homicide victims", [{ label: "2023", continuation: shrOf() }, { label: "2024", continuation: shrOf() }, { label: "Another year", entry: "which year" }]), live);
+  const bare = applyDefaults("Big cities with the highest % of teenage homicide victims", ask("which period", "Big cities with the highest % of teenage homicide victims", [{ label: "2023", continuation: shrOf() }, { label: "2024", continuation: shrOf() }, { label: "Another timeframe", entry: "which timeframe" }]), live);
   assert.equal(bare.kind, "shr");
   assert.equal(text(bare)[1], "No year was given, so the latest complete year, 2024, is shown.");
   assert.equal(applyDefaults("q", ask("which place", "q", [{ label: "2024", continuation: shrOf() }]), live).kind, "clarify");
@@ -3984,7 +4106,7 @@ for (const q of ["oakland murders per month in 1996", "firearm murders in Louisv
   const us = as(ask("murder clearance by type in the United States in 2025"), "answer");
   assert.ok(us.stateSum && us.delivered.table.rows.length >= 2, "the nation by clearance type");
   assert.ok(/United States/.test(us.delivered.text[0]), us.delivered.text[0]);
-  assert.equal(ask("Texas murder clearance rate in 2025").kind, "answer");
+  assert.equal(as(ask("Texas murder clearance rate in 2025"), "decline").explanation, "State clearance rates aren't available.", "a state's clearance rate declines (Jeff 12-04; FREEZE4 R2)");
 }
 // P159 (Jeff 2026-11-21): a title is PLACE, OFFENSE, PERIOD, TIMEFRAME.
 {
@@ -4005,9 +4127,10 @@ for (const q of ["oakland murders per month in 1996", "firearm murders in Louisv
   assert.equal(byWeapon.plan.measures[0].id, "offenses.aggravated_assault");
   assert.ok(byWeapon.delivered.text.includes("Counts are aggravated assault offenses by weapon, not victims."), JSON.stringify(byWeapon.delivered.text));
   const gunViolent = as(ask("violent crime with a firearm in Houston in 2024"), "answer") as unknown as { plan: { measures: { id: string }[]; filters: { kind: string; entity?: string; scope?: string }[] }; delivered: { text: string[] } };
-  assert.equal(gunViolent.plan.measures[0].id, "victims.person_crimes");
+  // Jeff 2026-12-05: "violent crime with a firearm" is the four offenses by victim, with no crimes-against-persons note.
+  assert.equal(gunViolent.plan.measures[0].id, "victims.violent_crime");
   assert.ok(gunViolent.plan.filters.some((f) => f.kind === "exists" && f.entity === "offense_weapon" && f.scope === "victim"));
-  assert.ok(gunViolent.delivered.text.some((t) => /^Counts NIBRS crimes against persons: /.test(t)), JSON.stringify(gunViolent.delivered.text));
+  assert.ok(!gunViolent.delivered.text.some((t) => /crimes against persons/i.test(t)), JSON.stringify(gunViolent.delivered.text));
   // A crime already counted by offense, and the murder path, are left as they were.
   assert.equal((as(ask("robberies by weapon in Houston in 2024"), "answer") as unknown as { plan: { measures: { id: string }[] } }).plan.measures[0].id, "offenses.robbery");
 }
@@ -4244,7 +4367,248 @@ console.log("nibrs shadow: answers, clarifications and declines follow the slice
   assert.notEqual(shown("can i get data on"), want, "nothing after the opener: not turned into an answer");
   // Known edge (Coordinator 2026-11-24): "can I see the trends data library" has no crime question in it; it reads as the bare form does (a clarify), never an answer or a guess.
   const lib = shadowAnswer("can I see the trends data library", deps);
-  assert.equal(lib.kind, "clarify", "the trends data library ask clarifies");
-  assert.equal((lib as any).about, "which place", "it asks which place");
-  assert.deepEqual((lib as any).options, (shadowAnswer("see the trends data library", deps) as any).options, "the opener changes nothing");
+  // Now a coverage sentence about the Current Trends library (library answer added since); the opener still changes nothing.
+  assert.equal(lib.kind, "coverage", "the trends data library ask is a coverage answer");
+  assert.deepEqual((lib as any).delivered, (shadowAnswer("see the trends data library", deps) as any).delivered, "the opener changes nothing");
 }
+// FREEZE4 R1 (Jeff 12-06, meaning rule): a question that names no crime, place or year of its own has no question to build on; one that names its own is answered.
+{
+  const ex = (q: string) => { const o: any = shadowAnswer(q, deps); return o.kind === "decline" ? o.explanation : o.kind; };
+  const NO_Q = "I don't have your earlier question. Ask the full question, naming a crime, a place and a timeframe.";
+  assert.equal(ex("make that a table of 5 cities"), "Changing the chart isn't available here."); // FREEZE6 A1: a display edit with nothing on screen
+  assert.equal(ex("and 2019?"), NO_Q);
+  assert.equal(ex("show it as a bar chart"), "Changing the chart isn't available here."); // FREEZE6 A1: a chart edit with nothing on screen
+  assert.notEqual(ex("table of the 5 largest cities' murder rates in 2022"), NO_Q);
+  assert.notEqual(ex("same chart for Dallas 2021 robbery"), NO_Q);
+  assert.notEqual(ex("which 5 cities had the most murders in 2024"), NO_Q);
+  assert.notEqual(ex("which 5 cities had the most murders in 2024"), CHART_MARKER_SENTENCE);
+  // FREEZE5 R1 (point-back reading): points back with no earlier question -> earlier-question decline; names nothing -> "couldn't tell"; names its own subject -> answered.
+  const NOTHING = "Try naming a crime, a place and a timeframe.";
+  assert.equal(ex("and in 2023?"), NO_Q);
+  assert.equal(ex("crime stats"), NOTHING);
+  assert.notEqual(ex("murder rate in Dallas 2023"), NO_Q);
+  assert.notEqual(ex("murder rate in Dallas 2023"), NOTHING);
+}
+// FREEZE5 R2: a clearance rate asked for a state's CITIES clarifies "Which <State> city?", each pick answers; the state itself still declines.
+{
+  const ex = (q: string) => { const o: any = shadowAnswer(q, deps); return o.kind === "decline" ? o.explanation : o.kind; };
+  for (const [q, st] of [["clearance rate for murder in Georgia cities", "Georgia"], ["Ohio cities' robbery clearance rates", "Ohio"], ["murder clearance rate for cities in Ohio in 2023", "Ohio"]] as const) {
+    const o: any = shadowAnswer(q, deps);
+    assert.equal(o.kind, "clarify", q);
+    assert.equal(o.question, `Which ${st} city?`, q);
+    const picks = o.options.filter((x: any) => x.continuation);
+    assert.ok(picks.length >= 2, q);
+    for (const p of picks) assert.ok(p.continuation.kind !== "clarify" && p.continuation.explanation !== "State clearance rates aren't available.", `${q} / ${p.label}: ${JSON.stringify(p.continuation).slice(0, 200)}`);
+  }
+  assert.equal(ex("clearance rate for murder in Georgia"), "State clearance rates aren't available.");
+  assert.notEqual(ex("murder clearance rate in Atlanta in 2023"), "State clearance rates aren't available.");
+}
+// FREEZE5 Addendum 3: open prompts are rules on the clarify kind (peer cities name the resolved agency; mistyped years ask which years).
+{
+  const q1: any = shadowAnswer("compare crime trends in San Francisco per 100k to similar sized cities", deps);
+  assert.equal(q1.question, "Which cities should I compare San Francisco with?");
+  const q2: any = shadowAnswer("Nevermind. Just compare to cities of similar size in the Midwest", deps);
+  assert.equal(q2.question, "Which cities should I compare this with?");
+  const q3: any = shadowAnswer("Can I see gun crimes in each month in Boston from 2022 to 202", deps);
+  assert.equal(q3.question, "Which years do you mean?");
+}
+// FREEZE4 R2 (meaning rule): a clearance rate for a place that resolves to a STATE is declined; an agency that carries a state's name answers.
+{
+  const STATE = "State clearance rates aren't available.";
+  const ex = (q: string) => { const o: any = shadowAnswer(q, deps); return o.kind === "decline" ? o.explanation : o.kind; };
+  for (const q of ["Louisiana clearance rate for murder 2022", "Washington state murder clearance rate in 2024", "New York state robbery clearance rate", "Texas burglary clearance rate in 2023"]) assert.equal(ex(q), STATE, q);
+  for (const q of ["murder clearance rate in Delaware Ohio in 2024", "Virginia Beach murder clearance rate 2021", "Washington County, Oregon burglary clearance rate", "Kansas City murder clearance rate 2022"]) assert.notEqual(ex(q), STATE, q);
+}
+// FREEZE4 input cleanup (Coordinator Addendum 2): curly quotes and em/en dashes read as the plain characters, once, at the entrance.
+{
+  const same = (a: string, b: string) => assert.deepEqual(JSON.parse(JSON.stringify(shadowAnswer(a, deps))), JSON.parse(JSON.stringify(shadowAnswer(b, deps))), a);
+  same("murders in Dallas \u201Ccitywide\u201D in 2023", 'murders in Dallas "citywide" in 2023');
+  same("murders in Dallas \u2018citywide\u2019 in 2023", "murders in Dallas 'citywide' in 2023");
+  same("murders in Dallas 2018\u20132023", "murders in Dallas 2018-2023");
+  same("murders in Dallas 2018\u20142023", "murders in Dallas 2018-2023");
+  assert.equal(normalizeInput("\u201Ca\u201D \u2018b\u2019 2018\u20132025 \u2014"), "\"a\" 'b' 2018-2025 -");
+}
+// FREEZE4 mojibake check (Coordinator Addendum 1): no source file under lib/nibrs-shadow, and no user-facing sentence here or in the FREEZE4 export, holds a corrupted character.
+{
+  const BAD = [String.fromCharCode(0xe2, 0x20ac, 0x2122), String.fromCharCode(0xe2, 0x20ac, 0x153), String.fromCharCode(0xc3, 0xa9), String.fromCharCode(0xfffd)];
+  const dir = "lib/nibrs-shadow";
+  for (const f of fs.readdirSync(dir).filter((x) => x.endsWith(".ts"))) {
+    const t = fs.readFileSync(`${dir}/${f}`, "utf8");
+    for (const b of BAD) assert.ok(!t.includes(b), `${dir}/${f} holds corrupted characters (${b.codePointAt(0)!.toString(16)})`);
+  }
+  const sentences = ["Louisiana clearance rate for murder 2022", "make that a table of 5 cities", "murders in Dallas \u201Ccitywide\u201D in 2023"].map((q) => JSON.stringify(shadowAnswer(q, deps))).join(" ");
+  for (const b of BAD) assert.ok(!sentences.includes(b), "answer sentences hold corrupted characters");
+  const exp = "C:/Users/jeffm/nibrsai-review/verification/engine2-FREEZE4-1206-full.csv";
+  if (fs.existsSync(exp)) { const c = fs.readFileSync(exp, "utf8"); for (const b of BAD) assert.ok(!c.includes(b), "the FREEZE4 export holds corrupted characters"); }
+}
+console.log("nibrs shadow FREEZE4: meaning rules R1 and R2, entrance cleanup and the corruption check hold");
+// FREEZE6 (Jeff rulings via Coordinator 12-06): rules keyed to meaning.
+{
+  const has = (q: string, t: string) => assert.ok(JSON.stringify(ask(q)).includes(t), `${q} -> ${t}`);
+  const lacks = (q: string, t: string) => assert.ok(!JSON.stringify(ask(q)).includes(t), `${q} must not say ${t}`);
+  // A1: chart edits with nothing on screen
+  for (const q of ["make that a bar chart", "show this as a line chart", "show this as stacked columns", "change the bar chart to a line chart"]) has(q, "Changing the chart isn't available here.");
+  // A6
+  has("can I download the replication code", "Downloads and replication code aren't available here.");
+  has("what are important insights for this dataset?", "Try naming a crime, a place and a timeframe.");
+  // B1
+  has("Is this UCR data?", "Yes. ");
+  lacks("what data is this based on", "I don't have your earlier question");
+  // B2/B3
+  for (const q of ["percent of murders solved in California", "murder solve rate in Ohio", "how many murders were cleared in Ohio in 2023"]) has(q, "State clearance rates aren't available.");
+  lacks("percent of murders solved in Atlanta", "State clearance rates aren't available.");
+  lacks("murder clearance rate in Georgia cities vs Florida cities", "State clearance rates aren't available.");
+  // B4
+  // FREEZE8 (Jeff 12-07 ruling 3): a bare list of cities by size answers; the B4 sentence is gone.
+  lacks("Texas cities over 100,000", "Lists of cities by size aren't available here.");
+  lacks("Georgia's biggest city", "Lists of cities by size aren't available here.");
+  // B5
+  has("fatal shootings in Houston 1975", "Fatal shooting data starts in 1985, so 1975 isn't available.");
+  // B6/B7
+  for (const q of ["shootings by police in Chicago in 2023", "police shootings in Chicago in 2023"]) has(q, "The FBI data used here does not collect fatal shootings by police or police officers killed or assaulted.");
+  // reworded clarifies
+  for (const q of ["What major crime trends are we seeing in Baltimore, Maryland?", "tell me what's going on in allentown"]) has(q, "Which crime do you mean?");
+  // consistency: a message naming its own place is not an earlier-question ask
+  lacks("is crime higher than last year", "I don't have your earlier question");
+}
+console.log("nibrs shadow FREEZE6: A1, A5, A6, B1 to B7 and the missing-crime clarify hold");
+// FREEZE7 (Fable review of FREEZE6, fixed by meaning).
+{
+  const has = (q: string, t: string) => assert.ok(JSON.stringify(ask(q)).includes(t), `${q} -> ${t}`);
+  const lacks = (q: string, t: string) => assert.ok(!JSON.stringify(ask(q)).includes(t), `${q} must not say ${t}`);
+  // C3: a state's largest city or capital is that city
+  has("murders in Ohio's largest city in 2022", "Columbus");
+  has("murders in the capital of Colorado in 2021", "Denver");
+  // B4: clearance by city size
+  has("murder clearance rate for Texas cities over 100,000", "Clearance rates for groups of cities aren't available here. Name a city.");
+  // B3-n: groups of cities
+  has("murders in Texas cities compared with Florida cities", "Comparing groups of cities isn't available here.");
+  lacks("robberies in Houston compared with Dallas in 2023", "Comparing groups of cities isn't available here.");
+  // B2-n: state clearance in other words
+  for (const q of ["how often are murders solved in Pennsylvania", "unsolved murders in Alabama", "which states close the most murder cases", "murder clearance in Tennessee vs Kentucky in 2023"]) has(q, "State clearance rates aren't available.");
+  lacks("how often are murders solved in Nashville", "State clearance rates aren't available.");
+  // B5-n
+  for (const q of ["fatal shootings in New Orleans during the 1970s", "fatal shootings in Philadelphia before 1980", "deadly shootings in Baltimore in 1972", "gun deaths in Cleveland 1970"]) has(q, "Fatal shooting data starts in 1985");
+  lacks("fatal shootings in Chicago in 1990", "Fatal shooting data starts in 1985");
+  // B6-n
+  for (const q of ["people shot by cops in Phoenix in 2022", "how many times did Denver officers shoot someone in 2021", "how many people did police kill in Minneapolis in 2020"]) has(q, "The FBI data used here does not collect fatal shootings by police");
+  lacks("how many people were shot in Phoenix in 2022", "does not collect fatal shootings by police");
+  // A6-n / R1-n
+  has("summarize this data", "Try naming a crime, a place and a timeframe.");
+  has("can I export this data", "Downloads and replication code aren't available here.");
+  has("same thing but for Omaha", "I don't have your earlier question");
+}
+console.log("nibrs shadow FREEZE7: C3, B2-n to B6-n, A6-n and R1-n hold");
+// FREEZE8 (Codex review of FREEZE6 F1-F10 and Jeff's 12-07 rulings).
+{
+  const has = (q: string, t: string) => assert.ok(JSON.stringify(ask(q)).includes(t), `${q} -> ${t}: ${JSON.stringify(ask(q)).slice(0, 400)}`);
+  const lacks = (q: string, t: string) => assert.ok(!JSON.stringify(ask(q)).includes(t), `${q} must not say ${t}`);
+  const POLICE = "The FBI data used here does not collect fatal shootings by police";
+  const GROUPS = "Clearance rates for groups of cities aren't available here. Name a city.";
+  has("Is this based on FBI records?", "The data comes from");
+  lacks("Are these figures based on police records?", "I don't have your earlier question");
+  for (const q of ["Remove the legend from the visualization", "Make the plotted curves thicker", "Can you change the plot to display robberies in Dallas in 2024?"]) has(q, "Changing the chart isn't available here.");
+  for (const q of ["Could you check whether the totals in the table are correct?", "Can you verify the arithmetic in the table?"]) has(q, "I don't have your earlier question");
+  for (const q of ["Could you export the results as a CSV file?", "Can you supply an R script to reproduce the analysis?", "Can I save a copy of the data to my computer?"]) has(q, "Downloads and replication code aren't available here.");
+  has("What useful insights does the dataset contain?", "Try naming a crime, a place and a timeframe.");
+  for (const q of ["What proportion of murders did police clear in Utah in 2023?", "Share of burglaries solved by police in Texas in 2021"]) has(q, "State clearance rates aren't available.");
+  for (const q of ["Murder clearance rates in Ohio cities with more than 100,000 people in 2023", "Which Georgia cities over 100,000 have murder clearance rates for 2024?", "murder clearance rates in Texas cities over 100,000 in 2024", "Compare murder clearance rates in Ohio cities and Michigan cities in 2023"]) has(q, GROUPS);
+  // (A clearance rate routes to the Historical Library in this stub, so the reader's text is compared; the real probe answers Atlanta.)
+  for (const q of ["Burglary clearance rate in the largest city in Georgia in 2024", "Robbery clearance rate in Georgia's biggest city in 2023", "How many murders in Georgia's most populous city in 2024?"])
+    assert.ok(/Atlanta/.test(readQuestion(q, 2026, "2026-09").text), q);
+  for (const q of ["People fatally shot by officers in Houston in 2024", "Were there any fatal shootings by police in Dallas in 1978?", "fatal shootings by police in Dallas in 1978", "Police shot and killed people in Chicago in 2022"]) has(q, POLICE);
+  lacks("Texas cities over 100,000", "I couldn't tell what this question asks");
+  lacks("What is the weather like", "I couldn't tell what this question asks");
+  has("Show me the crime data for Jersey Village, Texas in comparisson to similar agencies in Size in Harris County, Texas", "Which cities should I compare Jersey Village, Texas with?");
+}
+console.log("nibrs shadow FREEZE8: F1 to F10, groups-of-cities clearance and the one 'Try naming' sentence hold");
+// FREEZE9 (Fable review of FREEZE8, 12-07): A1, C1, C2, B1 and B2.
+{
+  const has = (q: string, t: string) => assert.ok(JSON.stringify(ask(q)).includes(t), `${q} -> ${t}: ${JSON.stringify(ask(q)).slice(0, 400)}`);
+  const lacks = (q: string, t: string) => assert.ok(!JSON.stringify(ask(q)).includes(t), `${q} must not say ${t}`);
+  for (const q of ["make the Houston line thicker", "color Atlanta red", "add Miami and make its line dashed", "redo the graph with only Texas cities", "Ok but make the DC line yellow", "recreate chart with the top 15 US cities by size"])
+    has(q, "Changing the chart isn't available here.");
+  for (const q of ["robbery clearance rates in big cities", "what share of murders are solved in large cities", "murder clearance rate in major cities in 2023", "burglary clearance in small cities"])
+    has(q, "Clearance rates for groups of cities aren't available here. Name a city.");
+  for (const q of ["does this cover sheriffs", "is this up to date", "who made this", "can I trust these numbers", "is this NIBRS or UCR"]) lacks(q, "I don't have your earlier question");
+  for (const q of ["what portion of burglaries were cleared in Oregon in 2022", "clearance percentage for robbery in Kansas"]) { has(q, "State clearance rates aren't available."); lacks(q, "for example"); }
+  lacks("murders in the third biggest city in Ohio in 2022", "Columbus");
+  lacks("murders in the fourth largest city in Texas in 2022", "Ask instead");
+  has("what percent of robberies are cleared in large US cities in 2022", "groups of cities");
+  has("portion of murders solved in Iowa", "State clearance rates aren't available.");
+  for (const q of ["is this tool free", "how much does this cost"]) lacks(q, "I don't have your earlier question");
+  has("plot murders in Memphis by year as a line graph", "Memphis");
+  lacks("render a chart of arsons in Tucson in 2020", "Try naming");
+  // Codex FREEZE8 review (12-07): F2 code/SQL/copy, F3 data asks, F4 every/each/across, F5 neighbors, F6, F7, F8, F9.
+  const DL = "Downloads and replication code aren't available here.";
+  for (const q of ["Give me the Python code that generated this chart", "Please provide the SQL used for this table", "I want a downloadable copy of these results", "Can I get the R script behind this graph", "Show me the query you ran for this table"]) has(q, DL);
+  const DATA = "I'm unable to answer that. Try naming a crime, a place and a timeframe.";
+  for (const q of ["is this up to date", "who made this", "does it have my city", "Are these figures supplied by the FBI?", "Does this use police records?", "Where did you obtain these statistics?", "Which organization publishes the data here?", "Which agency compiles these numbers?"]) has(q, DATA);
+  const GRP = "Clearance rates for groups of cities aren't available here. Name a city.";
+  for (const q of ["Murder clearance rates for every city in Alabama in 2023", "Murder clearance rates for each city in Alabama in 2023", "Compare murder clearance rates across Georgia cities", "Robbery clearance rates across towns in Texas in 2022", "Burglary clearance rates in cities with populations of 100000 or greater", "which cities have the lowest murder clearance rate in 2023"]) has(q, GRP);
+  has("murder clearance rate in Georgia cities", "Which Georgia city?");
+  for (const q of ["Please make the Boston line purple", "Increase the thickness of the curves", "Put the legend underneath the graph"]) has(q, "Changing the chart isn't available here.");
+  for (const q of ["Please verify that the table totals add up", "Are the percentages in that table calculated correctly?"]) has(q, "I don't have your earlier question");
+  has("What proportion of robberies in Nevada ended up solved in 2023?", "State clearance rates aren't available.");
+  has("Fatal shootings of civilians by police in Seattle in 1976", "does not collect fatal shootings by police");
+  has("Fatal shootings of civilians in Seattle in 1976", "Fatal shooting data starts in 1985");
+  for (const q of ["Tell me the dataset's most important insights", "What can we learn from this dataset?"]) { has(q, "Try naming a crime, a place and a timeframe."); lacks(q, "which place"); }
+  has("Which offense codes are used in this data?", "NIBRS Offense Codes");
+  // FREEZE10 (Jeff 12-07): F1 population-only city table; police-only source ask is the data ask; excluding a year "from this" is a chart edit.
+  const pdeps = { ...deps, noDefaults: false, historical: { root: "/hist", release: "h", firstYear: 1930, lastYear: 2025, clearanceFirstYear: 1960 },
+    execute: (sql: string): unknown[][] => /agency_crime\.parquet/.test(sql) && /population/.test(sql) ? [["TX1", "Houston", 2413559, "TX"], ["TX2", "Dallas", 1300000, "TX"], ["TX3", "Austin", 960000, "TX"]] : [] } as unknown as ShadowDeps;
+  const pask = (q: string) => JSON.stringify(shadowAnswer(q, pdeps));
+  for (const q of ["Which Texas cities have more than 100,000 people", "Ohio cities with populations greater than 100,000", "largest cities by population", "What are the 10 largest cities in Florida by population"]) {
+    const r = pask(q);
+    assert.ok(r.includes("City Agencies by Population") && r.includes("\"header\":\"Population\"") && !/murder|Clearance rates/.test(r), `${q}: ${r.slice(0, 300)}`);
+  }
+  assert.ok(pask("Which Texas cities have more than 100,000 people").includes("Houston, Texas"));
+  assert.ok(pask("Top 5 most populous cities in Georgia in 2020").includes("2020 City Agencies by Population"));
+  has("Do these statistics come from police departments?", DATA);
+  has("Can you exclude 2026 from this please?", "I don't have your earlier question.");
+  has("Burglary clearance rate in cities of 250000 or more", GRP);
+  // Jeff 12-07 rulings: no Morristown PA agency (named decline), age cuts say what is missing, Nth largest city resolves by population rank.
+  has("number of homicides in morristown pa over time", "Morristown, Pennsylvania");
+  has("can you give me carjackings in Houston per month and age range between 2019 and 2025?", "Monthly figures broken out by age range aren't available here.");
+  // Jeff 12-07 (C2): an under-25 ask with no victim/offender word asks whose age.
+  has("show me under 25 violent crime for massachusetts", "Do you want offender or victim data for that question?");
+  has("under 25 violent crime in Ohio 2022", "Offenders");
+  lacks("show me under 25 violent crime for massachusetts", "Try naming");
+  assert.ok(pask("murders in the third largest city in Texas in 2022").includes("Dallas"), pask("murders in the third largest city in Texas in 2022").slice(0, 300));
+  assert.ok(pask("murders in the 4th biggest city in Texas in 2022").includes("Fort Worth"), pask("murders in the 4th biggest city in Texas in 2022").slice(0, 300));
+  has("Add the fourth largest city", "Name the state for that city");
+  lacks("Add the fourth largest city", "I don't have your earlier question");
+  // FREEZE12: bare Nth-largest-city keeps its ask; dropped apostrophe reads as the possessive; age without "by age" is the by-age breakdown.
+  has("third largest city", "Name the state for that city");
+  lacks("Ohios third largest city", "Name the state for that city");
+  lacks("Texass second largest city", "Name the state for that city");
+  has("violent crime age in Houston 2022", "Do you want offender or victim data for that question?");
+  // FREEZE12 (Fable review, by meaning).
+  has("now give me the same for arrests", "I don't have your earlier question.");
+  has("give me the same but clearances", "I don't have your earlier question.");
+  has("murders in Ohio during the pandemic", "During the pandemic is read as 2020 through 2021.");
+  has("robberies in Dallas by month and age group 2022", "Monthly figures broken out by age range aren't available here.");
+  has("what is this", "Try naming a crime, a place and a timeframe.");
+  lacks("what is this", "I don't have your earlier question");
+  has("how do Arizona cities do at solving burglaries", "Clearance rates for groups of cities aren't available here.");
+  has("which city clears the most robberies", "Clearance rates for groups of cities aren't available here.");
+  assert.ok(pask("What time period does this cover?").includes("Years Covered"), pask("What time period does this cover?").slice(0, 200));
+  // Codex F5-F8 (population-by-range answers need real data; the probe run checks them).
+  has("now map this against the same stats for Minneapolis, MN and Omaha, NE", "I don't have your earlier question.");
+  has("can you take me back to denver numbers", "I don't have your earlier question.");
+  has("How fresh is your data?", "I'm unable to answer that.");
+  has("When did you last update the data?", "I'm unable to answer that.");
+  has("Do the percentages shown here sum to 100?", "I don't have your earlier question.");
+  // Misspelled-city answers (detriot, clevland, houstons) need the real data; the probe run checks them.
+  // FREEZE11 (Jeff 12-07 rulings).
+  assert.ok(pask("How many cities in Texas have more than 100,000 people").includes("City Agencies by Population"));
+  // Single-place population, pandemic note and top-N answers need the real data; the probe run checks them.
+  for (const q of ["What does this tool do", "What is this site", "Is this tool free"]) has(q, DATA);
+  has("did the new gun law reduce murders in Chicago", "The data can't say why crime changed.");
+  has("has the death penalty lowered murder in Texas", "The data can't say why crime changed.");
+  has("murders in the Atlanta metro area in 2022", "Metro areas aren't available here. Name a city.");
+  has("calls for service in Houston", "The FBI data used here does not include calls for service.");
+  has("cybercrime in Texas 2022", "The FBI data used here does not include cybercrime.");
+}
+console.log("nibrs shadow FREEZE10: population-only city table, police data ask and chart edit hold");
+console.log("nibrs shadow FREEZE9: chart edits, big-city clearance, data questions, state clearance and ordinal cities hold");

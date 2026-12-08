@@ -60,11 +60,13 @@ export const PLACE_NAMES: Record<string, string> = {
  */
 export const AGENCY_NAMES: Record<string, string> = {
   CA0190000: "Los Angeles County Sheriff's Department",
+  DCMPD0000: "Metropolitan Police Department", // the archive's name is "Washington Police Department"; D.C.'s police are the Metropolitan Police Department (QL-hist-0c09c89043)
 };
 const EXTRA_ALIASES: Record<string, string[]> = { KY0340200: ["LFUCPD", "Lexington Police Department", "Lexington-Fayette Urban County Police Department"] };
 export const PLACE_ALIASES: Record<string, string> = {
   MT0470000: "Butte",   // B1: "Butte, MT" is Butte-Silver Bow County (the consolidated city-county; its own FBI name is the Sheriff's Office)
   NJ0040800: "Camden",   // B1: "Camden, NJ" is the Camden County Police Department (the city's police), not the county Sheriff's Office
+  FL0160000: "Jacksonville",   // ct-c73231a211 (P196): the sheriff's office is the consolidated city's police; Historical counts it as the city (CITY_AS)
   NC0600100: "Charlotte",   // Historical: "Charlotte-Mecklenburg Police Department" (else "Charlotte, North Carolina" finds no agency)
 };
 
@@ -81,7 +83,7 @@ export function loadPlaceIndex(file = path.join(process.cwd(), "scripts/fixtures
   const names = new Map<string, string>([...Object.entries(namesFile.names), ...Object.entries(AGENCY_NAMES)]);
   const returnA = new Set(namesFile.return_a ?? []);
   // An index row with no name (", Indiana", ", Illinois") cannot be named in an answer: never found, not even by its alias (Engine 2.0 review item 4).
-  const agencies: Agency[] = JSON.parse(fs.readFileSync(file, "utf8")).agencies.filter((a: Agency) => (a.name ?? "").trim() !== "").map((a: Agency) => ({ ...a, state: postalState(a.state), ...(PLACE_NAMES[a.ori] ? { name: PLACE_NAMES[a.ori] } : {}) }));
+  const agencies: Agency[] = JSON.parse(fs.readFileSync(file, "utf8")).agencies.filter((a: Agency) => (a.name ?? "").trim() !== "" && a.ori !== "FL0160200").map((a: Agency) => ({ ...a, state: postalState(a.state), ...(PLACE_NAMES[a.ori] ? { name: PLACE_NAMES[a.ori] } : {}), ...(a.ori === "FL0160000" ? { kind: "city" as const } : {}) }));
   const byName = new Map<string, Agency[]>();
   const add = (name: string, a: Agency) => (byName.get(base(name)) ?? byName.set(base(name), []).get(base(name))!).push(a);
   for (const a of agencies) { add(a.name, a); if (PLACE_ALIASES[a.ori]) add(PLACE_ALIASES[a.ori], a); }
@@ -149,6 +151,9 @@ const asPlace = (a: Agency): PlaceResolution => ({ kind: "agency", place: { kind
 export function candidateLabel(c: Candidate, all: Candidate[], idx?: PlaceIndex): string {
   if (c.kind === "state") return `${c.name} state`;
   const a = c.agency;
+  // Jacksonville, FL: the city police and the sheriff's office are separate agencies with separate years (ct-c73231a211).
+  if (a.ori === "FL0160200") return "Jacksonville Police Department (through 2020)";
+  if (a.ori === "FL0160000") return "Jacksonville Sheriff's Office (2021 on)";
   const countyToo = a.kind === "city" && all.some((x) => x.kind === "agency" && x.agency.kind === "county" && x.agency.state === a.state);
   // A city's police beside its county's sheriff in one state (Jeff 2026-11-07, Los Angeles: "the county sheriff or
   // police department"): each button names the agency ("Los Angeles Police Department", "Los Angeles County Sheriff's
@@ -178,6 +183,7 @@ export function agencyInState(idx: PlaceIndex, name: string, stateCode: string):
 }
 export const stateCodeOf = (name: string): string | undefined => STATE_BY_NAME[name.toLowerCase()] ?? (/^district of columbia$/i.test(name) ? "DC" : undefined);
 const REQUEST_WORD =/^(?:just|only|show|me|compare|using|use|calculate|give|tell|get|find|list|display|plot|chart|graph|see|view|what|about|data|now|please|also|then|so|ok|okay)\s+\S/i;
+const ALWAYS_ASK_CITY = new Set(["portland"]);
 export function resolvePlace(idx: PlaceIndex, value: string, text: string, inList = false): PlaceResolution {
   return timePlace(() => resolvePlaceUntimed(idx, value, text, inList));
 }
@@ -236,6 +242,11 @@ function resolvePlaceUntimed(idx: PlaceIndex, value: string, text: string, inLis
   // A state is not a same-name city (P28): beside other places, a name with one large agency (New York: the city) is that agency, not asked about the state.
   // (Washington keeps its ask, as labeled by rule: D.C. and the state of Washington are both places people mean, Engine 2.0 2026-11-22.)
   if (inList && asState && asState !== "WA" && large.length === 1 && large[0].kind === "agency") return asPlace(large[0].agency);
+  // Review 2026-12-06 (A1): Portland always asks (Oregon or Maine) unless a state is given; in a list it is the city (Oregon, LIST_CITIES).
+  if (ALWAYS_ASK_CITY.has(base(name)) && !inList && !countyNamed && !stateNamed && !policeOnly) {
+    const cs = firsts.filter((a) => a.kind === "city").sort((x, y) => y.population - x.population).slice(0, ASK_TOWNS);
+    if (cs.length >= 2) return { kind: "ask", name, candidates: cs.map((a): Candidate => ({ kind: "agency", agency: a })) };
+  }
   if (asState) large.splice(1, 0, { kind: "state", code: asState, name: stateName(asState) });
   // One large city beside large places that are not cities (Jeff 2026-11-22): a city's name means its police (P16). Alone,
   // when the others are counties in other states and no state ("Charlotte" is Charlotte, NC, not Charlotte County, FL);
@@ -275,6 +286,8 @@ function resolvePlaceUntimed(idx: PlaceIndex, value: string, text: string, inLis
       .filter((a): a is Agency => !!a)
       .filter((a, i, all) => all.findIndex((b) => b.ori === a.ori) === i);   // "prince george s" and "prince georges": one agency
     const own = countyNamed ? pool[0] : pool.find((a) => a.kind === "city") ?? pool[0];
+    // Within a list of places ("Compare DC, Seattle, ... and Prince George County", Jeff 2026-12-03) each is its police department and no one is asked: the large near name is read, and the answer names the agency.
+    if (near.length === 1 && inList && countyNamed && near[0].kind === "county") return asPlace(near[0]);
     if (near.length === 1) return { kind: "ask", name, candidates: [{ kind: "agency", agency: near[0] }, { kind: "agency", agency: own }] };
   }
   // No "twice the next town" ask (removed 2026-11-22): P28 asks only when two or more same-name places have 100,000+;
